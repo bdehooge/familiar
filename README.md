@@ -43,6 +43,13 @@ claude --settings familiar-hooks.json
 | gpu | the GPU is busy (games, renders, local models) |
 | sleep | you've been away 10 minutes (2 after 11 PM) |
 
+## Bundled personas
+
+All free, shipped in `personas/` and switchable from right-click > **Personas**.
+
+- **Orion**: a chibi white spirit fox with circuit markings (`personas/orion`, `personas/orion9`).
+- **Ducky**: a rubber duck in tiny glasses and a teal bow tie, for rubber duck debugging (`personas/ducky`, free, same license as Familiar).
+
 ## Make your own persona
 
 A persona is a folder: `persona.json` + `frames/<mood>_<n>.png`. Frame 0 is the base pose, 1–9 loop.
