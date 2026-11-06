@@ -7,7 +7,7 @@ import ctypes, ctypes.wintypes as W, datetime, json, math, os, random, sys, thre
 import numpy as np
 from PIL import Image
 
-from . import render, sources
+from . import pack, render, sources
 from .persona import Persona
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
@@ -452,6 +452,7 @@ def main():
     cfg = load_cfg()
     args = sys.argv[1:]
     folder = args[args.index("--persona") + 1] if "--persona" in args else cfg.get("persona") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "personas", "example")
+    folder = pack.find_persona(folder) or folder      # a path, or a bundled/installed persona name
     log("start persona=" + folder)
     try:
         Familiar(Persona(folder), cfg).run()

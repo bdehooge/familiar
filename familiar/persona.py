@@ -44,3 +44,9 @@ class Persona:
         files = glob.glob(os.path.join(fdir, mood + "_*.png"))
         key = lambda p: int(re.search(r"_(\d+)\.png$", p).group(1))
         return sorted([p for p in files if re.search(r"_(\d+)\.png$", p)], key=key)
+
+
+if __name__ == "__main__":      # python -m familiar.persona list|validate|install|export|remove
+    import sys
+    from .pack import main
+    sys.exit(main())
