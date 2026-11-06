@@ -22,6 +22,13 @@ pythonw -m familiar             # start it (uses personas/orion until you set yo
 
 `python -m familiar.install --remove` removes only Familiar's hooks.
 
+Prefer not to touch `settings.json` at all (for example if you launch Claude Code from a wrapper)? Write a standalone hooks file and pass it explicitly:
+
+```powershell
+python -m familiar.install --settings-file familiar-hooks.json
+claude --settings familiar-hooks.json
+```
+
 ## The moods
 
 | Mood | When |
@@ -50,9 +57,24 @@ A persona is a folder: `persona.json` + `frames/<mood>_<n>.png`. Frame 0 is the 
    ```
    This makes 10 images: one 3×3 sheet with all 9 base poses (from your reference), then one 3×3 animation sheet per mood (from that mood's base pose, so the character stays on-model). Each sheet is keyed, cut and aligned automatically; reruns skip finished sheets.
 4. Check `frames/_strips.png` (every animation) and `frames/_onion.png` (all frames averaged: sharp body = stable, blur = jitter). Regenerate a bad mood with `--only <mood>` after deleting `gen/<mood>.png`.
-5. Point Familiar at it: `"persona": "C:/path/to/personas/<you>"` in `~/.familiar/config.json`.
+5. Point Familiar at it: `"persona": "C:/path/to/personas/<you>"` in `~/.familiar/config.json` (or, for an installed pack, just its name).
 
 Tips: image models drift, so expect to rerun one or two moods. Some return a different grid (a 2×3 or a repeated cell); `tools/frames.py anim <sheet> <mood> --grid 2x3` handles other grids.
+
+## Persona packs (share, install, sell)
+
+A pack is a zip of `persona.json` + `frames/<mood>_<n>.png` (all 9 moods), optionally `preview.gif` and `LICENSE.txt`. Full spec: [docs/PACK_FORMAT.md](docs/PACK_FORMAT.md).
+
+```powershell
+python -m familiar.persona list                                  # bundled + installed
+python -m familiar.persona validate my-pack.familiar.zip         # all moods, sizes, schema, zip-slip, size limits
+python -m familiar.persona install my-pack.familiar.zip --activate   # -> ~/.familiar/personas/<id>, set as your persona
+python -m familiar.persona export orion9 -o orion9.familiar.zip  # package one of your own
+python -m familiar.persona remove <name>
+python tools/preview.py personas/<you>                           # preview.gif (all moods) for a store page
+```
+
+Right-click > **Personas** switches between bundled and installed personas without restarting. `persona.json` takes optional `id`, `version`, `author`, `license` and `homepage` fields for distribution. Only install packs from people you trust: a pack can't run code (only the allow-listed file types are extracted, and paths are checked), but its phrases are shown on your desktop.
 
 ## Config (`~/.familiar/config.json`)
 
@@ -88,7 +110,6 @@ Nothing leaves your machine except those usage requests (Anthropic, and OpenAI i
 - AMD / Intel GPU stats
 - A tiny OpenClaw bridge plugin, so OpenClaw sessions drive the same moods
 - Persona gallery
-- Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
 - Hookless fallback that reads Claude Code's terminal title (spinner while working, `✳` when idle)
 
 ## Layout
@@ -98,10 +119,12 @@ familiar/app.py        window, mood state machine, menu
 familiar/render.py     sprite + bubble + footer drawing (headless-testable)
 familiar/sources.py    system stats, Claude usage, tokens today, Claude Code state
 familiar/hook.py       Claude Code hook handler (writes ~/.familiar/cc_state.json)
-familiar/install.py    adds/removes the hooks
+familiar/install.py    adds/removes the hooks (or writes a standalone --settings-file)
+familiar/pack.py       persona pack validate / install / export / remove (python -m familiar.persona)
 familiar/plugins/      optional watchers
 tools/generate.py      art generation (gemini | openai | manual)
 tools/frames.py        key, cut, scale and align sheets into frames; previews
+tools/preview.py       a pack's all-moods preview.gif for store pages
 personas/orion/        example persona
 ```
 
