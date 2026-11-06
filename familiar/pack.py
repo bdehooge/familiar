@@ -330,6 +330,8 @@ def export(ref, out):
     errors, _, _ = validate(folder)
     if errors:
         raise PackError("persona is not a valid pack:\n  " + "\n  ".join(errors))
+    parent = os.path.dirname(os.path.abspath(out))
+    os.makedirs(parent, exist_ok=True)
     src = Source(folder)
     try:
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

@@ -202,3 +202,11 @@ def test_find_persona_by_name_and_path(tmp_path, user_personas):
     assert pack.find_persona("orion").endswith("orion")
     assert pack.find_persona("nope") is None
     assert pack.find_persona("../x") is None
+
+
+def test_export_creates_missing_parent_dir(tmp_path):
+    d = make_pack(tmp_path / "p")
+    pack.install(str(d))
+    out = tmp_path / "no" / "such" / "dir" / "out.familiar.zip"
+    assert pack.main(["export", "tester", "-o", str(out)]) == 0
+    assert out.is_file() and errors(out) == []
