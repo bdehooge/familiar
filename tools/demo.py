@@ -1,6 +1,6 @@
 """Render a shareable demo video of a persona: every mood, then the pet following a Claude Code prompt, then a boop.
 
-  python tools/demo.py personas/orion9 --out demo/orion_demo.mp4 [--gif demo/orion_demo.gif]
+  python tools/demo.py personas/orion --out demo/orion_demo.mp4 [--gif demo/orion_demo.gif]
 
 Uses the app's own renderer (familiar.render.compose) and frame timing, so what you see is what the pet draws.
 The Claude Code session on the left is a scripted mock-up; the footer numbers are sample values. Needs ffmpeg on PATH.

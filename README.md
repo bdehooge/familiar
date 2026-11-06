@@ -47,7 +47,7 @@ claude --settings familiar-hooks.json
 
 All free, shipped in `personas/` and switchable from right-click > **Personas**.
 
-- **Orion**: a chibi white spirit fox with circuit markings (`personas/orion`, `personas/orion9`).
+- **Orion**: a chibi white spirit fox with circuit markings (`personas/orion`).
 - **Ducky**: a rubber duck in tiny glasses and a teal bow tie, for rubber duck debugging (`personas/ducky`, free, same license as Familiar).
 
 ## Make your own persona
@@ -76,7 +76,7 @@ A pack is a zip of `persona.json` + `frames/<mood>_<n>.png` (all 9 moods), optio
 python -m familiar.persona list                                  # bundled + installed
 python -m familiar.persona validate my-pack.familiar.zip         # all moods, sizes, schema, zip-slip, size limits
 python -m familiar.persona install my-pack.familiar.zip --activate   # -> ~/.familiar/personas/<id>, set as your persona
-python -m familiar.persona export orion9 -o orion9.familiar.zip  # package one of your own
+python -m familiar.persona export orion -o orion.familiar.zip  # package one of your own
 python -m familiar.persona remove <name>
 python tools/preview.py personas/<you>                           # preview.gif (all moods) for a store page
 ```

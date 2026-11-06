@@ -1,7 +1,7 @@
 """Render a persona pack's preview.gif for store pages: all 9 moods animating side by side in a 3x3 grid.
 
-  python tools/preview.py personas/orion9                  # writes personas/orion9/preview.gif
-  python tools/preview.py personas/orion9 -o out.gif [--cell 200] [--seconds 4] [--fps 10]
+  python tools/preview.py personas/orion                  # writes personas/orion/preview.gif
+  python tools/preview.py personas/orion -o out.gif [--cell 200] [--seconds 4] [--fps 10]
 
 Uses the app's own frame timing (persona.json frame_sec) and scale, on a plain dark background. No ffmpeg needed.
 Missing moods are drawn as an empty labelled cell (python -m familiar.persona validate will tell you what is missing).
