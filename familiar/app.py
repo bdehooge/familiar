@@ -26,6 +26,7 @@ TOOL_KINDS = [("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_imag
               ("memory", ("memory_search", "memory_get")),
               ("media", ("image_generate", "music_generate", "video_generate"))]
 WORK_KINDS = ("shell", "edit")
+PERSONA_ID = 100          # menu ids for the Personas submenu
 
 
 def log(msg):
@@ -92,13 +93,7 @@ class Poller(threading.Thread):
 class Familiar:
     def __init__(self, persona, cfg):
         self.p, self.cfg = persona, cfg
-        self.sprites = {}
-        for mood in ("idle", "sleep", "happy", "alert", "think", "work", "wait", "sad", "gpu"):
-            files = persona.frames(mood)
-            if files:
-                self.sprites[mood] = [self.load(f) for f in files]
-        if "idle" not in self.sprites:
-            raise SystemExit("persona has no idle frames: " + persona.folder)
+        self.sprites = self.load_sprites(persona)
         self.show_stats = cfg.get("stats", True)
         # Hardware table: "auto" (default) shows it once a CPU sensor source (Afterburner / LibreHardwareMonitor)
         # is found; true/false pins it. The usage rows below it always show with the footer.
@@ -116,9 +111,39 @@ class Familiar:
         self.poller = Poller(load_plugins(cfg))
         self.poller.start()
 
-    def load(self, f):
+    def load_sprites(self, persona):
+        sprites = {}
+        for mood in pack.MOODS:
+            files = persona.frames(mood)
+            if files:
+                sprites[mood] = [self.load(f, persona.scale) for f in files]
+        if "idle" not in sprites:
+            raise ValueError("persona has no idle frames: " + persona.folder)
+        return sprites
+
+    def switch_persona(self, folder):
+        """Swap to another persona at runtime. Builds everything first; on any problem the current one stays."""
+        try:
+            persona = Persona(folder)
+            sprites = self.load_sprites(persona)
+        except Exception as e:
+            log("switch persona %s: %s" % (folder, e))
+            self.say("Couldn't load that persona.", 5)
+            return False
+        self.p, self.sprites = persona, sprites
+        if self.mood not in sprites:
+            self.mood = "idle"
+        self.mood_t0 = time.time()
+        c = load_cfg()
+        c["persona"] = persona.folder
+        os.makedirs(CFG_DIR, exist_ok=True)
+        with open(CFG, "w", encoding="utf-8") as f:
+            json.dump(c, f, indent=2)
+        self.say(persona.greeting, 5)
+        return True
+
+    def load(self, f, k):
         im = Image.open(f).convert("RGBA")
-        k = self.p.scale
         return im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
 
     # -- persistence
@@ -321,6 +346,13 @@ class Familiar:
         if self.show_stats:
             user32.AppendMenuW(m, 0x8 if self.hardware_on() else 0, 3, "  Hardware table (CPU / GPU / RAM)")
         user32.AppendMenuW(m, 0, 2, "Hide for 1 hour")
+        personas = pack.list_personas()[:40]
+        if len(personas) > 1:
+            sub = user32.CreatePopupMenu()
+            here = os.path.normcase(self.p.folder)
+            for i, (n, d, _) in enumerate(personas):
+                user32.AppendMenuW(sub, 0x8 if os.path.normcase(os.path.abspath(d)) == here else 0, PERSONA_ID + i, n)
+            user32.AppendMenuW(m, 0x10, sub, "Personas")      # MF_POPUP; DestroyMenu(m) frees the submenu too
         if self.poller.data.get("alerts"):
             user32.AppendMenuW(m, 0x800, 0, None)
             user32.AppendMenuW(m, 0, 4, "Explain the alert")
@@ -354,6 +386,8 @@ class Familiar:
             self.say("Dismissed. I'll speak up if something new breaks.", 6)
         elif cmd == 9:
             user32.PostMessageW(self.hwnd, w32.WM_CLOSE, 0, 0)
+        elif PERSONA_ID <= cmd < PERSONA_ID + len(personas):
+            self.switch_persona(personas[cmd - PERSONA_ID][1])
         self.render(force=True)
 
     def wndproc(self, hwnd, msg, wp, lp):
