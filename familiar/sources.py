@@ -5,7 +5,7 @@
 - tokens_today():  tokens Claude Code used today, summed from local transcripts
 - claude_code():   what Claude Code is doing right now (written by familiar.hook)
 """
-import datetime, glob, json, os, struct, subprocess, time, urllib.request
+import datetime, glob, json, os, shutil, struct, subprocess, time, urllib.request
 
 HOME = os.path.expanduser("~")
 CC_STATE = os.path.join(HOME, ".familiar", "cc_state.json")
@@ -134,11 +134,65 @@ def system():
     return s
 
 
-def claude_usage():
-    """5-hour and weekly plan utilization. Reads the OAuth token Claude Code stores locally; read-only."""
-    cred = os.path.join(HOME, ".claude", ".credentials.json")
-    with open(cred, encoding="utf-8") as f:
-        tok = json.load(f).get("claudeAiOauth", {}).get("accessToken", "")
+CLAUDE_DIR = os.path.join(HOME, ".claude")
+
+
+class LoginError(Exception):
+    """The account has no usable Claude Code login; the message is short enough for the footer."""
+
+
+def claude_accounts(cfg):
+    """Accounts to track: config "claude_accounts" = [{"label", "dir", "renew"}], else just the default login."""
+    out = []
+    for a in cfg.get("claude_accounts") or []:
+        if isinstance(a, dict) and a.get("dir"):
+            out.append({"label": str(a.get("label") or "CLAUDE").upper()[:9], "dir": os.path.abspath(os.path.expanduser(a["dir"])),
+                        "renew": bool(a.get("renew"))})
+    return out or [{"label": "CLAUDE", "dir": CLAUDE_DIR, "renew": False}]
+
+
+def _claude_login(folder):
+    try:
+        with open(os.path.join(folder, ".credentials.json"), encoding="utf-8") as f:
+            o = json.load(f).get("claudeAiOauth") or {}
+    except (OSError, ValueError):
+        o = {}
+    if not o.get("accessToken"):
+        raise LoginError("not signed in")
+    return o
+
+
+def _expired(o):
+    return bool(o.get("expiresAt")) and o["expiresAt"] / 1000 < time.time() + 60
+
+
+def renew_claude(folder):
+    """Let Claude Code renew its own expired login. Tries the free status command, then a one-word Haiku prompt.
+    API keys are removed from the environment so this can only ever use the subscription."""
+    exe = os.path.join(HOME, ".local", "bin", "claude.exe")
+    exe = exe if os.path.exists(exe) else shutil.which("claude")
+    if not exe:
+        return
+    drop = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in drop}
+    if os.path.normcase(folder) != os.path.normcase(CLAUDE_DIR):
+        env["CLAUDE_CONFIG_DIR"] = folder
+    for args in (["auth", "status"], ["-p", "Reply with OK", "--model", "haiku", "--max-turns", "1"]):
+        subprocess.run([exe] + args, env=env, cwd=HOME, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                       creationflags=NO_WINDOW)
+        if not _expired(_claude_login(folder)):
+            return
+
+
+def claude_usage(folder=CLAUDE_DIR, renew=False):
+    """5-hour and weekly plan utilization for the Claude Code login in folder. Never writes the login itself."""
+    o = _claude_login(folder)
+    if _expired(o) and renew:
+        renew_claude(folder)
+        o = _claude_login(folder)
+    if _expired(o):
+        raise LoginError("login expired: open Claude Code")
+    tok = o["accessToken"]
     req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
         "Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "familiar/0.1"})
     with urllib.request.urlopen(req, timeout=15) as r:
@@ -177,7 +231,7 @@ def codex_usage():
 _tok_cache = {"day": None, "files": {}}
 
 
-def tokens_today():
+def tokens_today(folders=(CLAUDE_DIR,)):
     """Sum of input + output + cache tokens in today's Claude Code transcripts (~/.claude/projects/**.jsonl).
     Files are re-read only when they grow."""
     today = datetime.date.today()
@@ -185,7 +239,8 @@ def tokens_today():
         _tok_cache.update(day=today, files={})
     start = datetime.datetime.combine(today, datetime.time()).timestamp()
     total = 0
-    for fn in glob.glob(os.path.join(HOME, ".claude", "projects", "*", "*.jsonl")):
+    files = {os.path.realpath(f) for d in folders for f in glob.glob(os.path.join(d, "projects", "*", "*.jsonl"))}
+    for fn in files:
         try:
             st = os.stat(fn)
         except OSError:

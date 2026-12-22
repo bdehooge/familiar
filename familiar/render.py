@@ -1,5 +1,5 @@
 """Pure PIL drawing: sprite + speech bubble + status footer. No windowing here, so it can be previewed headless."""
-import datetime
+import datetime, functools
 from PIL import Image, ImageDraw, ImageFont
 
 CW = 330
@@ -7,6 +7,7 @@ BG, EDGE = (10, 16, 30, 222), (60, 150, 210, 200)
 COOL, WARM, HOT, DIM, TEXT = (120, 220, 255, 255), (255, 196, 90, 255), (255, 110, 110, 255), (140, 165, 190, 255), (220, 236, 250, 255)
 
 
+@functools.lru_cache(maxsize=None)
 def font(size, bold=False):
     for name in (["seguisb.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"] if bold else ["segoeui.ttf", "DejaVuSans.ttf"]):
         for base in ("C:/Windows/Fonts/", "/usr/share/fonts/truetype/dejavu/", "/Library/Fonts/", ""):
@@ -17,7 +18,38 @@ def font(size, bold=False):
     return ImageFont.load_default()
 
 
-F_BUBBLE, F_CELL, F_HEAD = font(14), font(12, True), font(11, True)
+F_BUBBLE, F_CELL, F_HEAD = (14, False), (12, True), (11, True)      # (size, bold), scaled by Canvas
+
+
+class Canvas:
+    """ImageDraw in layout units: everything is laid out at 100% and drawn at scale k, so text stays sharp."""
+
+    def __init__(self, img, k=1.0):
+        self.dr, self.k = ImageDraw.Draw(img), k
+
+    def _xy(self, v):
+        return [self._xy(i) for i in v] if isinstance(v[0], (tuple, list)) else tuple(i * self.k for i in v)
+
+    def _w(self, width):
+        return max(1, round(width * self.k))
+
+    def _font(self, f):
+        return font(max(1, round(f[0] * self.k)), f[1])
+
+    def textlength(self, s, font):
+        return self.dr.textlength(s, font=self._font(font)) / self.k
+
+    def text(self, xy, s, font, fill):
+        self.dr.text(self._xy(xy), s, font=self._font(font), fill=fill)
+
+    def line(self, xy, fill, width=1):
+        self.dr.line(self._xy(xy), fill=fill, width=self._w(width))
+
+    def polygon(self, xy, fill):
+        self.dr.polygon(self._xy(xy), fill=fill)
+
+    def rounded_rectangle(self, xy, radius, fill, outline, width=1):
+        self.dr.rounded_rectangle(self._xy(xy), radius=radius * self.k, fill=fill, outline=outline, width=self._w(width))
 
 
 def level(v, warm, hot):
@@ -50,12 +82,17 @@ def wrap(dr, text, width, fnt):
     return lines[:6]
 
 
-HW_H, USAGE_H = 64, 60
+HW_H, USAGE_H, ROW_H = 64, 60, 15
 
 
-def footer_h(hardware=True):
+def claude_rows(claude):
+    """Usage rows for one account (a dict) or several (a list of dicts with a label)."""
+    return claude if isinstance(claude, list) and claude else [claude or {}]
+
+
+def footer_h(hardware=True, accounts=1):
     """Footer height: the usage rows always, the hardware table only when enabled."""
-    return USAGE_H + (HW_H if hardware else 0)
+    return USAGE_H + ROW_H * (accounts - 1) + (HW_H if hardware else 0)
 
 
 def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=True):
@@ -64,7 +101,7 @@ def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=T
                        TEMP °C   63    62  9.1G free
                        POWER W   73   173  of 31G
        then CLAUDE 5h/wk %, CODEX window % (when signed in) and tokens today."""
-    dr.rounded_rectangle([x0, y0, x0 + w, y0 + footer_h(hardware) - 2], radius=11, fill=BG, outline=EDGE, width=1)
+    dr.rounded_rectangle([x0, y0, x0 + w, y0 + footer_h(hardware, len(claude_rows(claude))) - 2], radius=11, fill=BG, outline=EDGE, width=1)
     cpu, gpu, ram = (sysd or {}).get("cpu", {}), (sysd or {}).get("gpu", {}), (sysd or {}).get("ram", {})
     label_w, col_w = 72, (w - 20 - 72) / 3
     lx, top = x0 + 10, y0 + 5
@@ -105,7 +142,7 @@ def hardware_table(dr, x0, w, lx, top, label_w, col_w, cpu, gpu, ram):
 def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
     half = (w - 20 - label_w) / 2
 
-    def usage_row(y, label, wins):
+    def usage_row(y, label, wins, stale=False):
         """label, then up to two windows as 'NAME 38% · 2h 10m', colored by how full they are. No bars: % is enough."""
         dr.text((lx, y + 1), label, font=F_HEAD, fill=DIM)
         for i, (name, wd) in enumerate(wins[:2]):
@@ -114,17 +151,21 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
             dr.text((x, y + 1), name, font=F_HEAD, fill=DIM)
             x += dr.textlength(name + " ", font=F_HEAD)
             s = "%d%%" % pct
-            dr.text((x, y), s, font=F_CELL, fill=level(pct, 70, 90))
+            dr.text((x, y), s, font=F_CELL, fill=DIM if stale else level(pct, 70, 90))
             t = until(wd.get("resets") or "")
             if t:
                 dr.text((x + dr.textlength(s + " ", font=F_CELL), y + 1), "· " + t, font=F_HEAD, fill=DIM)
 
     yy = y + 2
-    if claude and (claude.get("five") or claude.get("week")):
-        usage_row(yy, "CLAUDE", [(n, v) for n, v in (("5h", claude.get("five")), ("wk", claude.get("week"))) if v])
-    else:
-        dr.text((lx, yy + 1), "CLAUDE  " + ("usage unavailable" if err else "loading…"), font=F_HEAD, fill=DIM)
-    yy += 15
+    for c in claude_rows(claude):
+        label = c.get("label") or "CLAUDE"
+        if c.get("five") or c.get("week"):
+            usage_row(yy, label, [(n, v) for n, v in (("5h", c.get("five")), ("wk", c.get("week"))) if v], c.get("stale"))
+        else:
+            note = c.get("note") or ("usage unavailable" if err else "loading" + chr(8230))
+            dr.text((lx, yy + 1), label, font=F_HEAD, fill=DIM)
+            dr.text((lx + label_w, yy + 1), note, font=F_HEAD, fill=DIM)
+        yy += ROW_H
     if codex and (codex.get("primary") or codex.get("secondary")):
         usage_row(yy, "CODEX", [(v["name"], v) for v in (codex.get("primary"), codex.get("secondary")) if v])
         yy += 15
@@ -134,13 +175,14 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
         dr.text((lx + label_w, yy), t, font=F_CELL, fill=TEXT)
 
 
-def compose(sprite, bob, bubble, stats, ch):
-    """stats = None or dict(system, claude, codex, tokens, err, hardware)."""
-    img = Image.new("RGBA", (CW, ch), (0, 0, 0, 0))
-    dr = ImageDraw.Draw(img)
-    fh = footer_h(stats.get("hardware", True)) if stats else 0
+def compose(sprite, bob, bubble, stats, ch, k=1.0):
+    """stats = None or dict(system, claude, codex, tokens, err, hardware). ch is the height at 100%;
+    k is the window scale, and the sprite must already be scaled by it."""
+    img = Image.new("RGBA", (round(CW * k), round(ch * k)), (0, 0, 0, 0))
+    dr = Canvas(img, k)
+    fh = footer_h(stats.get("hardware", True), len(claude_rows(stats.get("claude")))) if stats else 0
     base = ch - (fh + 6 if stats else 8)
-    sx, sy = (CW - sprite.width) // 2, base - sprite.height + bob
+    sx, sy = (img.width - sprite.width) // 2, round((base + bob) * k) - sprite.height
     img.alpha_composite(sprite, (sx, max(sy, 0)))
     if stats:
         footer(dr, 4, ch - fh - 2, CW - 8, stats.get("system"), stats.get("claude"), stats.get("tokens"), stats.get("err"),
@@ -151,7 +193,7 @@ def compose(sprite, bob, bubble, stats, ch):
         bw = int(max(dr.textlength(ln, font=F_BUBBLE) for ln in lines)) + 24
         bh = lh * len(lines) + 14
         bx = (CW - bw) // 2
-        by = max(2, base - sprite.height - bh - 14)
+        by = max(2, base - sprite.height / k - bh - 14)
         dr.rounded_rectangle([bx, by, bx + bw, by + bh], radius=12, fill=(12, 20, 36, 238), outline=(76, 201, 255, 255), width=2)
         tx = CW // 2 + 18
         dr.polygon([(tx - 9, by + bh - 1), (tx + 5, by + bh - 1), (tx - 6, by + bh + 11)], fill=(12, 20, 36, 238))

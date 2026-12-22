@@ -1,9 +1,9 @@
 """Familiar: a desktop companion that shows what Claude Code is doing, in your persona's voice.
 
 python -m familiar [--persona PATH]      (config: ~/.familiar/config.json)
-Left-drag moves it, left-click boops it, right-click opens the menu. Hides over fullscreen apps.
+Left-drag moves it, left-click boops it, Ctrl+wheel resizes it, right-click opens the menu. Hides over fullscreen apps.
 """
-import ctypes, ctypes.wintypes as W, datetime, json, math, os, random, sys, threading, time, traceback
+import ctypes, ctypes.wintypes as W, datetime, json, math, os, random, sys, threading, time, traceback, urllib.error
 import numpy as np
 from PIL import Image
 
@@ -26,6 +26,22 @@ TOOL_KINDS = [("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_imag
               ("memory", ("memory_search", "memory_get")),
               ("media", ("image_generate", "music_generate", "video_generate"))]
 WORK_KINDS = ("shell", "edit")
+SIZES, SIZE_MIN, SIZE_MAX, SIZE_ID = (75, 100, 125, 150, 175, 200, 250), 0.5, 3.0, 20      # SIZE_ID: menu ids
+USAGE_SEC, BACKOFF_SEC, RENEW_SEC = 300, 1200, 1800      # the usage endpoint rate-limits hard, so poll gently
+
+
+def clamp_size(v):
+    try:
+        return min(SIZE_MAX, max(SIZE_MIN, float(v)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def resized_pos(x, y, old, new, work):
+    """Top-left after a resize: keep the feet (bottom centre) in place, then keep it inside the work area."""
+    (w0, h0), (w1, h1), (l, t, r, b) = old, new, work
+    nx, ny = x + (w0 - w1) // 2, y + h0 - h1
+    return max(l, min(nx, r - w1)), max(t, min(ny, b - h1))
 
 
 def log(msg):
@@ -48,34 +64,75 @@ def load_cfg():
 class Poller(threading.Thread):
     daemon = True
 
-    def __init__(self, plugins):
+    def __init__(self, plugins, accounts):
         super().__init__()
-        self.plugins = plugins
-        self.data = {"system": None, "claude": None, "codex": None, "tokens": None, "err": None, "alerts": []}
+        self.plugins, self.accounts, self.lock = plugins, accounts, threading.Lock()
+        self.data = {"system": None, "claude": [{"label": a["label"]} for a in accounts], "codex": None, "tokens": None, "err": None, "alerts": []}
+
+    def put(self, **kw):
+        with self.lock:
+            self.data = dict(self.data, **kw)
+
+    def poll_account(self, i, state):
+        """Refresh one account's row. On failure keep the last numbers, marked stale, or say why there are none."""
+        a, now, row = self.accounts[i], time.time(), dict(self.data["claude"][i])
+        if now < state.get("next", 0):
+            return
+        state["next"] = now + USAGE_SEC
+        renew = a["renew"] and now >= state.get("renew", 0)
+        try:
+            row = dict(sources.claude_usage(a["dir"], renew), label=a["label"])
+            state["error"] = None
+        except Exception as e:
+            if isinstance(e, sources.LoginError):
+                note = str(e)
+                state["next"] = now + 30      # local file check only: notice a new sign-in quickly
+                if renew:
+                    state["renew"] = now + RENEW_SEC
+            else:
+                note = "usage unavailable"
+                if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                    state["next"] = now + BACKOFF_SEC
+            row.update(note=note, stale=True)
+            if state.get("error") != str(e):      # log each new problem once
+                state["error"] = str(e)
+                log("claude usage %s: %s" % (a["label"], str(e)[:200]))
+        with self.lock:
+            rows = list(self.data["claude"])
+            rows[i] = row
+            self.data = dict(self.data, claude=rows)
+
+    def usage_loop(self):
+        """Plan usage on its own thread: a login renewal can take a while and must not freeze the hardware table."""
+        states, next_codex = [{} for _ in self.accounts], 0
+        while True:
+            for i, st in enumerate(states):
+                try:
+                    self.poll_account(i, st)
+                except Exception:
+                    log("claude " + traceback.format_exc())
+            if time.time() >= next_codex:
+                next_codex = time.time() + USAGE_SEC
+                try:
+                    self.put(codex=sources.codex_usage())
+                except Exception:
+                    log("codex " + traceback.format_exc())
+            time.sleep(5)
 
     def run(self):
-        next_claude = next_tokens = 0
+        threading.Thread(target=self.usage_loop, daemon=True).start()
+        next_tokens = 0
         while True:
-            d = dict(self.data)
+            d = {}
             try:
                 d["system"] = sources.system()
             except Exception:
                 log("system " + traceback.format_exc())
             now = time.time()
-            if now >= next_claude:
-                next_claude = now + 180
-                try:
-                    d["claude"], d["err"] = sources.claude_usage(), None
-                except Exception as e:
-                    d["err"] = str(e)[:80]
-                try:
-                    d["codex"] = sources.codex_usage()
-                except Exception:
-                    log("codex " + traceback.format_exc())
             if now >= next_tokens:
                 next_tokens = now + 60
                 try:
-                    d["tokens"] = sources.tokens_today()
+                    d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR])
                 except Exception:
                     pass
             alerts = []
@@ -85,18 +142,19 @@ class Poller(threading.Thread):
                 except Exception:
                     log("plugin " + traceback.format_exc())
             d["alerts"] = alerts
-            self.data = d
+            self.put(**d)
             time.sleep(5)
 
 
 class Familiar:
     def __init__(self, persona, cfg):
         self.p, self.cfg = persona, cfg
-        self.sprites = {}
+        self.sprites, self.scaled = {}, {}      # frame files per mood; frames scaled on first use
+        self.size, self.accounts = clamp_size(cfg.get("size", 1.0)), sources.claude_accounts(cfg)
         for mood in ("idle", "sleep", "happy", "alert", "think", "work", "wait", "sad", "gpu"):
             files = persona.frames(mood)
             if files:
-                self.sprites[mood] = [self.load(f) for f in files]
+                self.sprites[mood] = files
         if "idle" not in self.sprites:
             raise SystemExit("persona has no idle frames: " + persona.folder)
         self.show_stats = cfg.get("stats", True)
@@ -113,31 +171,52 @@ class Familiar:
         self.cc = {"working": False, "kind": "think", "since": 0.0, "next_say": 0.0}
         self.next_quip = time.time() + random.uniform(20 * 60, 40 * 60)
         self.next_late = 0.0
-        self.poller = Poller(load_plugins(cfg))
+        self.poller = Poller(load_plugins(cfg), self.accounts)
         self.poller.start()
 
     def load(self, f):
         im = Image.open(f).convert("RGBA")
-        k = self.p.scale
+        k = self.p.scale * self.size
         return im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
+
+    def sprite(self):
+        f = self.sprites[self.mood][self.frame()]
+        if f not in self.scaled:
+            self.scaled[f] = self.load(f)
+        return self.scaled[f]
 
     # -- persistence
     def save(self):
         c = load_cfg()
-        c.update(x=self.x, y=self.y, stats=self.show_stats, hardware=self.hardware, dismissed=self.dismissed)
+        c.update(x=self.x, y=self.y, size=self.size, stats=self.show_stats, hardware=self.hardware, dismissed=self.dismissed)
         os.makedirs(CFG_DIR, exist_ok=True)
         with open(CFG, "w", encoding="utf-8") as f:
             json.dump(c, f, indent=2)
 
     def ch(self):
-        return CH_STATS if self.show_stats else CH_BARE
+        """Window height at 100%; one more row for each extra Claude account."""
+        return CH_STATS + render.ROW_H * (len(self.accounts) - 1) if self.show_stats else CH_BARE
+
+    def px(self, size=None):
+        k = size or self.size
+        return round(render.CW * k), round(self.ch() * k)
+
+    def set_size(self, size):
+        m = w32.monitor_info(user32.MonitorFromWindow(self.hwnd, 2)).rcWork
+        size = min(clamp_size(size), (m.bottom - m.top) / self.ch(), (m.right - m.left) / render.CW)
+        if abs(size - self.size) < 0.001:
+            return
+        self.x, self.y = resized_pos(self.x, self.y, self.px(), self.px(size), (m.left, m.top, m.right, m.bottom))
+        self.size, self.scaled = size, {}
+        self.save()
+        self.render(force=True)      # the layered-window update applies the new size and position
 
     def default_pos(self):
         c = self.cfg
         if "x" in c and user32.MonitorFromPoint(W.POINT(int(c["x"]) + 150, int(c["y"]) + 150), 0):
             return int(c["x"]), int(c["y"])
         wa = w32.monitor_info(user32.MonitorFromPoint(W.POINT(0, 0), 1)).rcWork
-        return wa.right - render.CW - 20, wa.bottom - self.ch()
+        return wa.right - self.px()[0] - 20, wa.bottom - self.px()[1]
 
     def say(self, text, secs=7):
         self.bubble, self.bubble_until = text, time.time() + secs
@@ -158,7 +237,8 @@ class Familiar:
         now, d = time.time(), self.poller.data
         g = (d.get("system") or {}).get("gpu", {})
         temp, util = g.get("temp") or 0, g.get("load") or 0
-        five = ((d.get("claude") or {}).get("five") or {}).get("pct", 0)
+        fives = [c["five"].get("pct", 0) for c in d.get("claude") or [] if c.get("five") and not c.get("stale")]
+        five = min(fives, default=0)      # sad only when every account is used up
         al = self.active_alerts()
         key = self.alert_key() if al else ""
         idle, hour = w32.idle_s(), datetime.datetime.now().hour
@@ -290,7 +370,7 @@ class Familiar:
         if key == self.last_key and not force:
             return
         self.last_key = key
-        self.blit(render.compose(self.sprites[self.mood][self.frame()], 0, self.bubble, st, self.ch()))
+        self.blit(render.compose(self.sprite(), 0, self.bubble, st, self.ch(), self.size))
 
     def blit(self, img):
         a = np.asarray(img, dtype=np.uint16)
@@ -320,6 +400,10 @@ class Familiar:
         user32.AppendMenuW(m, 0x8 if self.show_stats else 0, 1, "Show status footer")
         if self.show_stats:
             user32.AppendMenuW(m, 0x8 if self.hardware_on() else 0, 3, "  Hardware table (CPU / GPU / RAM)")
+        sub = user32.CreatePopupMenu()
+        for i, pct in enumerate(SIZES):
+            user32.AppendMenuW(sub, 0x8 if round(self.size * 100) == pct else 0, SIZE_ID + i, "%d%%" % pct)
+        user32.AppendMenuW(m, 0x10, sub, "Size (or Ctrl + mouse wheel)")      # DestroyMenu(m) frees the submenu too
         user32.AppendMenuW(m, 0, 2, "Hide for 1 hour")
         if self.poller.data.get("alerts"):
             user32.AppendMenuW(m, 0x800, 0, None)
@@ -336,7 +420,7 @@ class Familiar:
         if cmd == 1:
             self.show_stats = not self.show_stats
             self.save()
-            user32.SetWindowPos(self.hwnd, None, self.x, self.y, render.CW, self.ch(), 0x0004 | 0x0010)
+            user32.SetWindowPos(self.hwnd, None, self.x, self.y, *self.px(), 0x0004 | 0x0010)
         elif cmd == 3:
             self.hardware = not self.hardware_on()
             self.save()
@@ -352,6 +436,8 @@ class Familiar:
             self.dismissed = self.alert_key()
             self.save()
             self.say("Dismissed. I'll speak up if something new breaks.", 6)
+        elif SIZE_ID <= cmd < SIZE_ID + len(SIZES):
+            self.set_size(SIZES[cmd - SIZE_ID] / 100)
         elif cmd == 9:
             user32.PostMessageW(self.hwnd, w32.WM_CLOSE, 0, 0)
         self.render(force=True)
@@ -389,6 +475,9 @@ class Familiar:
                     self.on_click()
                     self.render(force=True)
                 return 0
+            if msg == w32.WM_MOUSEWHEEL and wp & 0x0008 and not self.drag:      # MK_CONTROL
+                self.set_size(self.size + 0.1 * ctypes.c_short((wp >> 16) & 0xFFFF).value / 120)
+                return 0
             if msg == w32.WM_RBUTTONUP:
                 self.menu()
                 return 0
@@ -413,7 +502,7 @@ class Familiar:
         wc.lpszClassName = "FamiliarWindow"
         wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(32649))
         user32.RegisterClassExW(ctypes.byref(wc))
-        self.hwnd = user32.CreateWindowExW(w32.EX, "FamiliarWindow", self.p.name, w32.WS_POPUP, self.x, self.y, render.CW, self.ch(), None, None, hinst, None)
+        self.hwnd = user32.CreateWindowExW(w32.EX, "FamiliarWindow", self.p.name, w32.WS_POPUP, self.x, self.y, *self.px(), None, None, hinst, None)
         if not self.hwnd:
             raise RuntimeError("CreateWindowEx failed %d" % ctypes.get_last_error())
         time.sleep(0.3)

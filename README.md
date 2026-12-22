@@ -61,11 +61,20 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
   "persona": "C:/Users/you/familiar/personas/orion",
   "stats": true,
   "hardware": "auto",
+  "size": 1.5,
+  "claude_accounts": [
+    {"label": "Personal", "dir": "~/.claude", "renew": true},
+    {"label": "Work", "dir": "~/.claude-work", "renew": true}
+  ],
   "plugins": {
     "alert_file": {"path": "C:/path/to/ALERT.txt", "meanings": {"disk": {"text": "Disk almost full ({msg})", "alarm": true}}}
   }
 }
 ```
+
+**Size:** right-click > Size, or hold Ctrl and scroll the mouse wheel over your pet (50% to 300%).
+
+**Several Claude accounts:** each entry in `claude_accounts` gets its own usage row. `dir` is a Claude Code config folder; sign in to a second one with `$env:CLAUDE_CONFIG_DIR="$HOME\.claude-work"; claude auth login`. Leave the setting out to track just your normal login. Logins expire after about 8 hours unless Claude Code runs; `"renew": true` lets Familiar run Claude Code to renew an expired one, which may send a one-word Haiku prompt on that plan (never an API key). Without it, the last known numbers stay up, greyed out.
 
 ## Data sources
 
@@ -76,9 +85,9 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 | CPU temp and power | [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) running (works with any brand of GPU; read from its hardware-monitor shared memory, no admin needed), or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) with Options > Remote Web Server on (port 8085). Windows exposes neither without admin rights |
 
 The CPU / GPU / RAM table is optional. By default (`"hardware": "auto"`) it appears once Afterburner or LibreHardwareMonitor is found; right-click > Hardware table pins it on or off. The Claude / Codex rows always show with the footer.
-| Claude 5h / week | the plan-usage endpoint behind Claude Code's `/usage`, read with the OAuth token Claude Code already stores locally. Read-only, polled every 3 min. This endpoint is not a documented public API and may change |
+| Claude 5h / week | the plan-usage endpoint behind Claude Code's `/usage`, read with the OAuth token Claude Code already stores locally. Read-only, polled every 5 min. This endpoint is not a documented public API and may change |
 | Codex window % | the rate-limit endpoint behind the Codex CLI's `/status`, read with the token the Codex CLI stores in `~/.codex/auth.json`. Row is hidden when Codex isn't signed in. Also undocumented |
-| Tokens today | summed from your local Claude Code transcripts (`~/.claude/projects`) |
+| Tokens today | summed from your local Claude Code transcripts (the `projects` folder of each tracked account) |
 
 Nothing leaves your machine except those usage requests (Anthropic, and OpenAI if Codex is signed in) (and image requests to the provider you pick when generating art).
 
