@@ -10,9 +10,12 @@ Providers
 
 Flow: the base sheet uses your character art (--ref, or persona.json "reference") as reference. Each animation
 sheet uses that mood's base pose as reference, so the character stays on-model. After each sheet the frames are
-cut and aligned with tools/frames.py. Sheets that already exist in gen/ are skipped, so reruns resume.
+cut and aligned with tools/frames.py. Sheets that already exist in gen/ and frames newer than their sheet are
+skipped, so reruns resume and never replace frames you fixed by hand.
+
+Green character? Set "key": "magenta" in persona.json to use a magenta background instead of green.
 """
-import argparse, base64, json, mimetypes, os, shutil, subprocess, sys, urllib.request, uuid
+import argparse, base64, glob, json, mimetypes, os, shutil, subprocess, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOODS = ["idle", "sleep", "happy", "alert", "think", "gpu", "work", "wait", "sad"]
@@ -41,9 +44,15 @@ DEFAULT_MOTION = {
     "sad": "a slow sigh, shoulders drop and rise, a small sniffle",
 }
 STYLE = ("Keep the character EXACTLY on-model in every cell: same design, colors, markings, clothing, proportions, "
-         "art style and outline weight as the reference. The entire background is one solid flat pure chroma-key green "
-         "(#00FF00): no gradient, no shadows, no floor, no grid lines, no text, no numbers. Leave lots of empty space "
+         "art style and outline weight as the reference. The entire background is one solid flat pure chroma-key %s: no gradient, no shadows, no floor, no grid lines, no text, no numbers. Leave lots of empty space "
          "around the character in every cell; nothing touches the cell edges or another cell.")
+
+KEYS = {"green": ("green (#00FF00)", (0, 255, 0)), "magenta": ("magenta (#FF00FF)", (255, 0, 255))}
+
+
+def key_of(p):
+    key = p.get("key", "green")
+    return key if key in KEYS else sys.exit('persona.json "key" must be green or magenta')
 
 
 def base_prompt(p):
@@ -51,7 +60,7 @@ def base_prompt(p):
     cells = "; ".join("(%d) %s" % (i + 1, poses[m]) for i, m in enumerate(MOODS))
     return ("The attached image shows %s. Make a sprite sheet with NINE poses of this character in a clean 3 by 3 grid, "
             "read left to right then top to bottom, one pose per cell, each centered, all at the same scale: %s. %s"
-            % (p.get("description", "my character"), cells, STYLE))
+            % (p.get("description", "my character"), cells, STYLE % KEYS[key_of(p)][0]))
 
 
 def anim_prompt(p, mood):
@@ -59,12 +68,22 @@ def anim_prompt(p, mood):
     return ("The attached image is %s in one pose. Make a 9-frame looping animation of THIS exact pose as a clean 3 by 3 "
             "grid, read left to right then top to bottom. Every frame shows the whole character at the same size and the "
             "same position in its cell so the frames line up when played; only small changes between neighbouring frames, "
-            "and frame 9 leads smoothly back into frame 1. Motion: %s. %s" % (p.get("description", "my character"), motion, STYLE))
+            "and frame 9 leads smoothly back into frame 1. Motion: %s. %s" % (p.get("description", "my character"), motion, STYLE % KEYS[key_of(p)][0]))
+
+
+class SameHostOnly(urllib.request.HTTPRedirectHandler):
+    """Requests that carry an API key must never follow a redirect to somewhere else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (a.scheme, a.netloc) != (b.scheme, b.netloc):
+            raise urllib.error.HTTPError(req.full_url, code, "refused a redirect to another site", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def post(url, body, headers):
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=300) as r:
+    with urllib.request.build_opener(SameHostOnly).open(req, timeout=300) as r:
         return json.load(r)
 
 
@@ -107,12 +126,12 @@ def gen_manual(prompt, ref, out, step, folder):
     return False
 
 
-def on_green(src, dst):
-    """Image models handle an opaque chroma-green reference better than a transparent PNG."""
+def on_key(src, dst, rgb):
+    """Image models handle an opaque reference on the key color better than a transparent PNG."""
     from PIL import Image
     im = Image.open(src).convert("RGBA")
     s = max(im.size) + 80
-    bg = Image.new("RGBA", (s, s), (0, 255, 0, 255))
+    bg = Image.new("RGBA", (s, s), rgb + (255,))
     bg.alpha_composite(im, ((s - im.width) // 2, (s - im.height) // 2))
     bg.convert("RGB").save(dst)
     return dst
@@ -120,6 +139,20 @@ def on_green(src, dst):
 
 def frames(*args):
     subprocess.run([sys.executable, os.path.join(HERE, "frames.py")] + list(args), check=True)
+
+
+def finished(step, sheets, fdir):
+    """True when the frames for this step are newer than the sheets they come from (sheets: base first)."""
+    names = [m + "_0.png" for m in MOODS] if step == "base" else [step + "_1.png"]
+    files = [os.path.join(fdir, n) for n in names]
+    if step != "base":
+        files += glob.glob(os.path.join(fdir, step + "_[1-9]*.png"))
+    sheets = [s for s in sheets if s and os.path.exists(s)]
+    return bool(sheets) and all(os.path.exists(f) for f in files) and min(map(os.path.getmtime, files)) >= max(map(os.path.getmtime, sheets))
+
+
+def sheet(gdir, step):
+    return next((p for p in (os.path.join(gdir, step + e) for e in (".png", ".jpg", ".jpeg", ".webp")) if os.path.exists(p)), None)
 
 
 def main():
@@ -139,7 +172,10 @@ def main():
     steps = (["base"] if not only or "base" in only else []) + [m for m in MOODS if not only or m in only]
 
     for step in steps:
-        out = next((os.path.join(gdir, step + e) for e in (".png", ".jpg", ".jpeg", ".webp") if os.path.exists(os.path.join(gdir, step + e))), None)
+        out = sheet(gdir, step)
+        if out and finished(step, [sheet(gdir, "base"), out], fdir):
+            print("skip %s: already done" % step)
+            continue
         if step == "base":
             ref = a.ref or (p.get("reference") and os.path.join(folder, p["reference"]))
             if not ref or not os.path.exists(ref):
@@ -150,7 +186,7 @@ def main():
             if not os.path.exists(ref):
                 print("skip %s: no base pose yet" % step)
                 continue
-            ref = on_green(ref, os.path.join(gdir, "ref_" + step + ".png"))
+            ref = on_key(ref, os.path.join(gdir, "ref_" + step + ".png"), KEYS[key_of(p)][1])
             prompt = anim_prompt(p, step)
         if not out:
             out = os.path.join(gdir, step + ".png")
@@ -164,9 +200,9 @@ def main():
                     return  # every animation needs the base poses first
                 continue
         if step == "base":
-            frames("base", out, "--out", fdir)
+            frames("base", out, "--out", fdir, "--key", key_of(p))
         else:
-            frames("anim", out, step, "--out", fdir)
+            frames("anim", out, step, "--out", fdir, "--key", key_of(p))
     frames("preview", fdir)
 
 

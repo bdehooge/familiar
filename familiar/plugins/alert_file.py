@@ -20,7 +20,7 @@ class Plugin:
 
     def alerts(self):
         try:
-            with open(self.path, encoding="utf-8", errors="replace") as f:
+            with open(self.path, encoding="utf-8-sig", errors="replace") as f:
                 lines = [ln.strip() for ln in f if ln.strip()]
         except FileNotFoundError:
             return []
@@ -32,7 +32,7 @@ class Plugin:
             cid, _, msg = rest.strip().partition(":")
             cid, msg, level = cid.strip(), msg.strip(), level.strip()
             m = self.meanings.get(cid) or next((v for k, v in self.meanings.items() if k.endswith("*") and cid.startswith(k[:-1])), None)
-            text = (m or {}).get("text", cid + ": {msg}").format(msg=msg)
+            text = (m or {}).get("text", "").replace("{msg}", msg) or "%s: %s" % (cid, msg)
             alarm = level == "CRIT" or (m or {}).get("alarm", self.default_alarm)
-            out.append({"id": cid, "text": self.prefix + text, "alarm": alarm})
+            out.append({"id": cid, "text": self.prefix + text, "alarm": alarm, "level": level})
         return out

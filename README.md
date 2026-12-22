@@ -16,13 +16,11 @@ Windows only for now (layered Win32 window). macOS/Linux is on the roadmap below
 ```powershell
 git clone https://github.com/bdehooge/familiar; cd familiar
 pip install -e .
-python -m familiar.install      # adds hooks to ~/.claude/settings.json (backs it up first)
-pythonw -m familiar --persona personas/orion9     # start it with the bundled Orion
+python -m familiar.install      # adds hooks to Claude Code's settings.json (backs it up first)
+pythonw -m familiar             # start it (uses the bundled Orion until you set your own persona)
 ```
 
-Name a persona the first time: starting without one currently fails. To make it permanent, set `"persona"` in the [config](#config-familiarconfigjson).
-
-`python -m familiar.install --remove` removes only Familiar's hooks.
+The installer covers your normal Claude Code folder and every account in Familiar's [config](#config-familiarconfigjson), so run it again after adding one. `--dir PATH` picks a single folder, and `--remove` removes only Familiar's hooks. The hooks need a recent Claude Code: `onFailure` arrived in 2.1.295 and the `Interrupt` event in 2.1.335.
 
 ## The moods
 
@@ -44,13 +42,15 @@ A persona is a folder: `persona.json` + `frames/<mood>_<n>.png`. Frame 0 is the 
 
 1. Copy `personas/orion/persona.json` to `personas/<you>/persona.json`. Set `name`, a one-sentence visual `description` of your character, the phrases, and optionally `poses` / `motions` per mood.
 2. Put a reference image of your character in the folder and set `"reference"` to its file name.
+   If your character has green in it, add `"key": "magenta"` so a magenta background is used instead of green.
 3. Generate, with the provider you choose:
    ```powershell
+   pip install -e ".[art]"                                       # once: extra tools for cutting the art
    python tools/generate.py personas/<you> --provider gemini   # GEMINI_API_KEY
    python tools/generate.py personas/<you> --provider openai   # OPENAI_API_KEY
    python tools/generate.py personas/<you> --provider manual   # any chat app: it writes the prompts, you paste
    ```
-   This makes 10 images: one 3×3 sheet with all 9 base poses (from your reference), then one 3×3 animation sheet per mood (from that mood's base pose, so the character stays on-model). Each sheet is keyed, cut and aligned automatically; reruns skip finished sheets.
+   This makes 10 images: one 3×3 sheet with all 9 base poses (from your reference), then one 3×3 animation sheet per mood (from that mood's base pose, so the character stays on-model). Each sheet is keyed, cut and aligned automatically; reruns skip finished moods and never replace frames you fixed by hand.
 4. Check `frames/_strips.png` (every animation) and `frames/_onion.png` (all frames averaged: sharp body = stable, blur = jitter). Regenerate a bad mood with `--only <mood>` after deleting `gen/<mood>.png`.
 5. Point Familiar at it: `"persona": "C:/path/to/personas/<you>"` in `~/.familiar/config.json`.
 
@@ -74,20 +74,22 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 }
 ```
 
-**Size:** right-click > Size, or hold Ctrl and scroll the mouse wheel over your pet (50% to 300%).
+**Size:** right-click > Size, or hold Ctrl and scroll the mouse wheel over your pet (50% to 300%). Windows' display scale is applied on top.
 
-**Several Claude accounts:** each entry in `claude_accounts` gets its own usage row. `dir` is a Claude Code config folder; sign in to a second one with `$env:CLAUDE_CONFIG_DIR="$HOME\.claude-work"; claude auth login`. Leave the setting out to track just your normal login. Logins expire after about 8 hours unless Claude Code runs; `"renew": true` lets Familiar run Claude Code to renew an expired one, which may send a one-word Haiku prompt on that plan. Familiar removes Anthropic API keys from the environment first, but Claude Code still uses its own settings, so leave this off if those point to an API key or another provider. Without renewal, the last known numbers stay up, greyed out.
+**Codex:** set `"codex": false` to stop Familiar reading your Codex login and usage.
+
+**Several Claude accounts:** each entry in `claude_accounts` gets its own usage row. `dir` is a Claude Code config folder; sign in to a second one with `$env:CLAUDE_CONFIG_DIR="$HOME\.claude-work"; claude auth login`. Leave the setting out to track just your normal login. Logins expire after about 8 hours unless Claude Code runs; `"renew": true` lets Familiar run Claude Code to renew an expired one, which may send a one-word Haiku prompt on that plan. Familiar removes API keys and provider settings from the environment first, and runs that prompt without your Claude Code settings, hooks or tools. Without renewal, the last known numbers stay up, greyed out.
 
 ## Data sources
 
 | Footer cell | Source |
 |---|---|
 | CPU / RAM load, RAM free | `psutil` |
-| GPU load, temp, power | `nvidia-smi` (NVIDIA), else MSI Afterburner (any GPU) |
+| GPU load, temp, power | the NVIDIA driver (NVML, or `nvidia-smi`), else MSI Afterburner (any GPU) |
 | CPU temp and power | [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) running (works with any brand of GPU; read from its hardware-monitor shared memory, no admin needed), or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) with Options > Remote Web Server on (port 8085). Windows exposes neither without admin rights |
 | Claude 5h / week | the plan-usage endpoint behind Claude Code's `/usage`, read with the OAuth token Claude Code already stores locally. Read-only, polled every 5 min. This endpoint is not a documented public API and may change |
 | Codex window % | the rate-limit endpoint behind the Codex CLI's `/status`, read with the token the Codex CLI stores in `~/.codex/auth.json`. Row is hidden when Codex isn't signed in. Also undocumented |
-| Tokens today | summed from your local Claude Code transcripts (the `projects` folder of each tracked account) |
+| Tokens today | summed from your local Claude Code transcripts (your normal `~/.claude` folder and each tracked account, subagents included) |
 
 The CPU / GPU / RAM table is optional. By default (`"hardware": "auto"`) it appears once Afterburner or LibreHardwareMonitor is found; right-click > Hardware table pins it on or off. The Claude / Codex rows always show with the footer.
 
@@ -95,15 +97,7 @@ Nothing leaves your machine except those usage requests (Anthropic, and OpenAI i
 
 ## Roadmap
 
-From a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus 5.6, GPT-6.3 Astra, Gemini 4 Neon), which has the details behind each item.
-
-**First: reliability**
-- First start works without setup, and startup errors are shown on screen
-- Hooks that never hold up Claude Code, installed for every tracked account
-- `config.json` and Claude Code's settings are never lost to a typo or a failed write
-- Correct live state after approvals, Esc and errors; waiting sessions come first
-- Alerts that are never missed or falsely cleared
-- No drawing while hidden, correct size on high-DPI screens
+Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus 5.6, GPT-6.3 Astra, Gemini 4 Neon). The bugs it found are fixed.
 
 **Next: features**
 - Tray icon (show, hide, reset position, quit), start with Windows, persona picker
@@ -125,8 +119,9 @@ From a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus 5.6, 
 familiar/app.py        window, mood state machine, menu
 familiar/render.py     sprite + bubble + footer drawing (headless-testable)
 familiar/sources.py    system stats, Claude usage, tokens today, Claude Code state
-familiar/hook.py       Claude Code hook handler (writes ~/.familiar/cc_state.json)
+familiar/hook.py       Claude Code hook handler (one state file per session in ~/.familiar/sessions)
 familiar/install.py    adds/removes the hooks
+familiar/files.py      safe reading and writing of JSON files
 familiar/plugins/      optional watchers
 tools/generate.py      art generation (gemini | openai | manual)
 tools/frames.py        key, cut, scale and align sheets into frames; previews

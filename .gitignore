@@ -5,3 +5,4 @@ personas/*/gen/
 *.egg-info/
 personas/*/gen/
 demo/
+build/

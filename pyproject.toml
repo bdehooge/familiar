@@ -7,11 +7,21 @@ name = "familiar"
 version = "0.1.0"
 description = "A desktop companion that shows what Claude Code is doing, in your persona's voice."
 requires-python = ">=3.10"
-dependencies = ["pillow>=10", "numpy>=1.26", "scipy>=1.11", "psutil>=5.9"]
+dependencies = ["pillow>=10", "numpy>=1.26", "psutil>=5.9"]
 license = {text = "MIT"}
 
-[project.scripts]
+[project.optional-dependencies]
+art = ["scipy>=1.11"]
+test = ["pytest>=8", "scipy>=1.11"]
+
+[project.gui-scripts]
 familiar = "familiar.app:main"
 
 [tool.setuptools]
-packages = ["familiar", "familiar.plugins"]
+packages = ["familiar", "familiar.plugins", "familiar.personas.orion9"]
+
+[tool.setuptools.package-dir]
+"familiar.personas.orion9" = "personas/orion9"
+
+[tool.setuptools.package-data]
+"familiar.personas.orion9" = ["persona.json", "frames/*_[0-9].png"]

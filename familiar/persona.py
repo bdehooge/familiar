@@ -23,10 +23,19 @@ DEFAULT_PHRASES = {
 }
 
 
+def positive(v, default):
+    """v as a usable positive number, else the default."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return v if 0 < v < 1000 else default
+
+
 class Persona:
     def __init__(self, folder):
         self.folder = os.path.abspath(folder)
-        with open(os.path.join(self.folder, "persona.json"), encoding="utf-8") as f:
+        with open(os.path.join(self.folder, "persona.json"), encoding="utf-8-sig") as f:
             self.cfg = json.load(f)
         self.name = self.cfg.get("name", os.path.basename(self.folder))
         self.phrases = dict(DEFAULT_PHRASES, **{k: v for k, v in self.cfg.get("working_phrases", {}).items() if v})
@@ -35,8 +44,8 @@ class Persona:
         self.quips = self.cfg.get("quips") or []
         self.late = self.cfg.get("late_night") or []
         self.greeting = self.cfg.get("greeting") or (self.name + " is here. Right-click for options.")
-        self.frame_sec = self.cfg.get("frame_sec", {})
-        self.scale = float(self.cfg.get("scale", 0.5))
+        self.frame_sec = {m: positive(v, 0.25) for m, v in (self.cfg.get("frame_sec") or {}).items()}
+        self.scale = positive(self.cfg.get("scale"), 0.5)
 
     def frames(self, mood):
         """Sorted frame paths for a mood: [base, anim1..animN]."""

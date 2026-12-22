@@ -62,6 +62,9 @@ sig(user32.AppendMenuW, [W.HMENU, W.UINT, ctypes.c_size_t, W.LPCWSTR], W.BOOL)
 sig(user32.TrackPopupMenu, [W.HMENU, W.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, W.HWND, ctypes.c_void_p], ctypes.c_int)
 sig(user32.DestroyMenu, [W.HMENU], W.BOOL)
 sig(user32.GetCursorPos, [ctypes.POINTER(W.POINT)], W.BOOL)
+sig(user32.IsZoomed, [W.HWND], W.BOOL)
+sig(user32.GetWindowLongW, [W.HWND, ctypes.c_int], ctypes.c_long)
+sig(user32.MessageBoxW, [W.HWND, W.LPCWSTR, W.LPCWSTR, W.UINT], ctypes.c_int)
 sig(user32.SetCapture, [W.HWND], W.HWND)
 sig(user32.ReleaseCapture, [], W.BOOL)
 sig(user32.ShowWindow, [W.HWND, ctypes.c_int], W.BOOL)
@@ -89,7 +92,8 @@ sig(kernel32.GetTickCount, [], W.DWORD)
 
 WM_DESTROY, WM_CLOSE, WM_TIMER, WM_MOUSEACTIVATE = 0x0002, 0x0010, 0x0113, 0x0021
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP = 0x0200, 0x0201, 0x0202, 0x0205
-WM_MOUSEWHEEL = 0x020A
+WM_MOUSEWHEEL, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED = 0x020A, 0x0215, 0x007E, 0x02E0
+GWL_STYLE, WS_THICKFRAME = -16, 0x00040000
 EX = 0x00080000 | 0x00000008 | 0x00000080 | 0x08000000  # LAYERED | TOPMOST | TOOLWINDOW | NOACTIVATE
 WS_POPUP = 0x80000000
 SWP = 0x0001 | 0x0002 | 0x0010  # NOSIZE | NOMOVE | NOACTIVATE
@@ -99,6 +103,16 @@ def idle_s():
     li = LASTINPUTINFO(); li.cbSize = ctypes.sizeof(LASTINPUTINFO)
     user32.GetLastInputInfo(ctypes.byref(li))
     return ((kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000.0
+
+def dpi_scale(hmon):
+    """The monitor's Windows display scale: 1.0 at 100%, 1.5 at 150%."""
+    try:
+        x, y = W.UINT(), W.UINT()
+        if ctypes.windll.shcore.GetDpiForMonitor(W.HMONITOR(hmon), 0, ctypes.byref(x), ctypes.byref(y)) == 0 and x.value:
+            return x.value / 96
+    except Exception:
+        pass
+    return 1.0
 
 def monitor_info(hmon):
     mi = MONITORINFO(); mi.cbSize = ctypes.sizeof(MONITORINFO)

@@ -5,10 +5,10 @@
 - tokens_today():  tokens Claude Code used today, summed from local transcripts
 - claude_code():   what Claude Code is doing right now (written by familiar.hook)
 """
-import datetime, glob, json, os, shutil, struct, subprocess, time, urllib.request
+import datetime, glob, json, os, shutil, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
 
 HOME = os.path.expanduser("~")
-CC_STATE = os.path.join(HOME, ".familiar", "cc_state.json")
+CC_SESSIONS = os.path.join(HOME, ".familiar", "sessions")
 CC_STALE = 15 * 60
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -25,13 +25,34 @@ def _num(x):
         return None
 
 
+class SameHostOnly(urllib.request.HTTPRedirectHandler):
+    """Requests that carry a login must never follow a redirect to somewhere else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (a.scheme, a.netloc) != (b.scheme, b.netloc):
+            raise urllib.error.HTTPError(req.full_url, code, "refused a redirect to another site", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_with_login(req, timeout=15):
+    return urllib.request.build_opener(SameHostOnly).open(req, timeout=timeout)
+
+
+_lhm_retry = 0.0
+
+
 def _lhm():
     """LibreHardwareMonitor's optional web server (Options > Remote Web Server) is the only no-admin
     way to read CPU temperature and package power on Windows. Returns {"cpu_temp", "cpu_power"}."""
+    global _lhm_retry
+    if time.time() < _lhm_retry:
+        return {}
     try:
         with urllib.request.urlopen("http://127.0.0.1:8085/data.json", timeout=1.5) as r:
             tree = json.load(r)
     except Exception:
+        _lhm_retry = time.time() + 60      # not running: don't knock every 5 seconds
         return {}
     out = {}
 
@@ -52,12 +73,16 @@ def _lhm():
     return out
 
 
+def sane_mahm(hsize, n, esize):
+    return 20 <= hsize <= 4096 and n <= 4096 and 1304 <= esize <= 65536
+
+
 def parse_mahm(buf):
     """MSI Afterburner hardware-monitor shared memory -> {source name: value}. Layout: v2 header
     (signature 'MAHM', version, header size, entry count, entry size), then entries of
     name[260] units[260] localName[260] localUnits[260] format[260] data:float ..."""
     sig, _ver, hsize, n, esize = struct.unpack_from("<IIIII", buf, 0)
-    if sig != 0x4D41484D:
+    if sig != 0x4D41484D or not sane_mahm(hsize, n, esize) or len(buf) < hsize + n * esize:
         return {}
     out = {}
     for i in range(n):
@@ -87,7 +112,9 @@ def _afterburner():
         if not p:
             return {}
         try:
-            _s, _v, hsize, n, esize = struct.unpack("<IIIII", ctypes.string_at(p, 20))
+            sig, _v, hsize, n, esize = struct.unpack("<IIIII", ctypes.string_at(p, 20))
+            if sig != 0x4D41484D or not sane_mahm(hsize, n, esize):
+                return {}
             return parse_mahm(ctypes.string_at(p, hsize + n * esize))
         finally:
             k.UnmapViewOfFile(p)
@@ -95,9 +122,55 @@ def _afterburner():
         k.CloseHandle(h)
 
 
+_nv = {"lib": None, "dev": None, "retry": 0.0, "smi": None}
+
+
+def _nvml():
+    """NVIDIA GPU 0 through the driver's own library, without starting a program. None when unavailable."""
+    if os.name != "nt" or time.time() < _nv["retry"]:
+        return None
+    import ctypes
+    try:
+        if _nv["dev"] is None:
+            lib = ctypes.WinDLL(os.path.join(os.environ.get("SystemRoot", r"C:Windows"), "System32", "nvml.dll"))
+            dev = ctypes.c_void_p()
+            if lib.nvmlInit_v2() or lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev)):
+                raise OSError("NVML did not start")
+            _nv.update(lib=lib, dev=dev)
+        lib, dev = _nv["lib"], _nv["dev"]
+        util, mem = (ctypes.c_uint * 2)(), (ctypes.c_ulonglong * 3)()      # {gpu, memory} and {total, free, used}
+        temp, power = ctypes.c_uint(), ctypes.c_uint()
+        if lib.nvmlDeviceGetUtilizationRates(dev, util):
+            raise OSError("NVML stopped answering")
+        ok_t = lib.nvmlDeviceGetTemperature(dev, 0, ctypes.byref(temp)) == 0
+        ok_p = lib.nvmlDeviceGetPowerUsage(dev, ctypes.byref(power)) == 0
+        ok_m = lib.nvmlDeviceGetMemoryInfo(dev, mem) == 0
+        return {"load": float(util[0]), "temp": float(temp.value) if ok_t else None, "power": power.value / 1000 if ok_p else None,
+                "vram_gb": mem[2] / 2**30 if ok_m else 0, "vram_total_gb": mem[0] / 2**30 if ok_m else 0}
+    except (OSError, AttributeError):
+        _nv.update(dev=None, retry=time.time() + 600)
+        return None
+
+
+def _nvidia_smi():
+    """Fallback for NVIDIA drivers without a usable NVML. The program is looked up once."""
+    if _nv["smi"] is None:
+        _nv["smi"] = shutil.which("nvidia-smi") or ""
+    if not _nv["smi"]:
+        return None
+    try:
+        q = "utilization.gpu,temperature.gpu,power.draw,memory.used,memory.total"
+        line = subprocess.run([_nv["smi"], "--query-gpu=" + q, "--format=csv,noheader,nounits"], capture_output=True,
+                              text=True, timeout=10, creationflags=NO_WINDOW).stdout.strip().splitlines()[0]
+        u, t, p, mu, mt = [_num(x.strip()) for x in line.split(",")]
+        return {"load": u, "temp": t, "power": p, "vram_gb": (mu or 0) / 1024, "vram_total_gb": (mt or 0) / 1024}
+    except Exception:
+        return None
+
+
 def system():
     """Footer table data. Sources, best first: MSI Afterburner (CPU temp/power, any GPU), LibreHardwareMonitor's
-    web server (CPU temp/power), nvidia-smi (NVIDIA GPU), psutil (CPU/RAM load). s["sensors"] names the CPU
+    web server (CPU temp/power), NVML or nvidia-smi (NVIDIA GPU), psutil (CPU/RAM load). s["sensors"] names the CPU
     sensor source, or None when nothing reads CPU temperature (the app hides the table by default then)."""
     s = {"cpu": {}, "gpu": {}, "ram": {}, "sensors": None}
     if psutil:
@@ -118,27 +191,20 @@ def system():
         s["cpu"]["temp"], s["cpu"]["power"] = lhm.get("cpu_temp"), lhm.get("cpu_power")
         if lhm.get("cpu_temp") is not None:
             s["sensors"] = "librehardwaremonitor"
-    # Non-NVIDIA fallback: Afterburner's busiest GPU (nvidia-smi below overwrites this when present)
+    # Non-NVIDIA fallback: Afterburner's busiest GPU (NVIDIA's own numbers below replace this when present)
     gpus = sorted({k.split()[0] for k in ab if k.startswith("GPU") and k.split()[0][3:].isdigit()})
     if gpus:
         g = max(gpus, key=lambda x: ab.get(x + " memory usage") or 0)
         s["gpu"] = {"load": ab.get(g + " usage"), "temp": ab.get(g + " temperature"), "power": ab.get(g + " power")}
-    try:
-        q = "utilization.gpu,temperature.gpu,power.draw,memory.used,memory.total"
-        line = subprocess.run(["nvidia-smi", "--query-gpu=" + q, "--format=csv,noheader,nounits"], capture_output=True,
-                              text=True, timeout=10, creationflags=NO_WINDOW).stdout.strip().splitlines()[0]
-        u, t, p, mu, mt = [_num(x.strip()) for x in line.split(",")]
-        s["gpu"] = {"load": u, "temp": t, "power": p, "vram_gb": (mu or 0) / 1024, "vram_total_gb": (mt or 0) / 1024}
-    except Exception:
-        pass
+    s["gpu"] = _nvml() or _nvidia_smi() or s["gpu"]
     return s
-
 
 CLAUDE_DIR = os.path.join(HOME, ".claude")
 
 
 class LoginError(Exception):
     """The account has no usable Claude Code login; the message is short enough for the footer."""
+    rejected = False      # True when the server said no, rather than the local file
 
 
 def claude_accounts(cfg):
@@ -166,23 +232,31 @@ def _expired(o):
     return bool(o.get("expiresAt")) and o["expiresAt"] / 1000 < time.time() + 60
 
 
+# Settings that would send Claude Code to a paid API or another provider instead of the subscription
+PROVIDER_ENV = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "AWS_BEARER_TOKEN_BEDROCK")
+
+
 def renew_claude(folder):
     """Let Claude Code renew its own expired login. Tries the free status command, then a one-word Haiku prompt.
-    API keys are removed from the environment so this can only ever use the subscription."""
+    API keys and provider switches are removed from the environment, and the prompt runs without the user's
+    settings (hooks, key helpers), tools or saved session."""
     exe = os.path.join(HOME, ".local", "bin", "claude.exe")
     exe = exe if os.path.exists(exe) else shutil.which("claude")
     if not exe:
         return
-    drop = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-    env = {k: v for k, v in os.environ.items() if k.upper() not in drop}
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(PROVIDER_ENV)}
     if os.path.normcase(folder) != os.path.normcase(CLAUDE_DIR):
         env["CLAUDE_CONFIG_DIR"] = folder
-    for args in (["auth", "status"], ["-p", "Reply with OK", "--model", "haiku", "--max-turns", "1"]):
-        subprocess.run([exe] + args, env=env, cwd=HOME, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
-                       creationflags=NO_WINDOW)
+    prompt = ["-p", "Reply with OK", "--model", "haiku", "--max-turns", "1", "--tools", "", "--setting-sources", "",
+              "--strict-mcp-config", "--no-session-persistence"]
+    for args in (["auth", "status"], prompt):
+        try:
+            subprocess.run([exe] + args, env=env, cwd=HOME, stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                           creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            continue
         if not _expired(_claude_login(folder)):
             return
-
 
 def claude_usage(folder=CLAUDE_DIR, renew=False):
     """5-hour and weekly plan utilization for the Claude Code login in folder. Never writes the login itself."""
@@ -195,8 +269,15 @@ def claude_usage(folder=CLAUDE_DIR, renew=False):
     tok = o["accessToken"]
     req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
         "Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "familiar/0.1"})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        u = json.load(r)
+    try:
+        with open_with_login(req) as r:
+            u = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise
+        err = LoginError("login rejected: sign in again")
+        err.rejected = True
+        raise err from None
     pick = lambda w: w and {"pct": float(w.get("utilization") or 0), "resets": w.get("resets_at")}
     return {"five": pick(u.get("five_hour")), "week": pick(u.get("seven_day"))}
 
@@ -213,7 +294,7 @@ def codex_usage():
         return None
     req = urllib.request.Request("https://chatgpt.com/backend-api/wham/usage", headers={
         "Authorization": "Bearer " + t["access_token"], "ChatGPT-Account-Id": t.get("account_id", ""), "User-Agent": "familiar/0.1"})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with open_with_login(req) as r:
         u = json.load(r)
 
     def win(w):
@@ -228,62 +309,85 @@ def codex_usage():
     return {"primary": win(rl.get("primary_window")), "secondary": win(rl.get("secondary_window")), "plan": u.get("plan_type")}
 
 
-_tok_cache = {"day": None, "files": {}}
+_tok = {"key": None, "pos": {}, "seen": {}}
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 def tokens_today(folders=(CLAUDE_DIR,)):
-    """Sum of input + output + cache tokens in today's Claude Code transcripts (~/.claude/projects/**.jsonl).
-    Files are re-read only when they grow."""
+    """Sum of input + output + cache tokens in today's Claude Code transcripts (projects/**/*.jsonl, subagents included).
+    Claude Code can log one response on several lines, so each response counts once. Only new lines are read."""
     today = datetime.date.today()
-    if _tok_cache["day"] != today:
-        _tok_cache.update(day=today, files={})
+    key = (today, tuple(folders))
+    if _tok["key"] != key:
+        _tok.update(key=key, pos={}, seen={})
     start = datetime.datetime.combine(today, datetime.time()).timestamp()
-    total = 0
-    files = {os.path.realpath(f) for d in folders for f in glob.glob(os.path.join(d, "projects", "*", "*.jsonl"))}
+    pos, seen = _tok["pos"], _tok["seen"]
+    files = {os.path.realpath(f) for d in folders for f in glob.glob(os.path.join(glob.escape(d), "projects", "**", "*.jsonl"), recursive=True)}
     for fn in files:
         try:
             st = os.stat(fn)
+            at = pos.get(fn, 0)
+            if st.st_mtime < start or st.st_size == at:
+                continue
+            if st.st_size < at:
+                at = 0      # replaced by a shorter file: read it again, responses already seen don't count twice
+            with open(fn, "rb") as f:
+                f.seek(at)
+                for line in f:
+                    if not line.endswith(b"\n"):
+                        break      # still being written
+                    if b'"usage"' in line:
+                        _count(line, start, (fn, at), seen)
+                    at += len(line)
+            pos[fn] = at
         except OSError:
             continue
-        if st.st_mtime < start:
-            continue
-        size, n = _tok_cache["files"].get(fn, (0, 0))
-        if st.st_size != size:
-            n = 0
-            with open(fn, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    if '"usage"' not in line:
-                        continue
-                    try:
-                        j = json.loads(line)
-                        ts = datetime.datetime.fromisoformat(j.get("timestamp", "").replace("Z", "+00:00")).timestamp()
-                    except Exception:
-                        continue
-                    if ts < start:
-                        continue
-                    u = (j.get("message") or {}).get("usage") or {}
-                    n += sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-            _tok_cache["files"][fn] = (st.st_size, n)
-        total += n
-    return total
+    return sum(seen.values())
+
+
+def _count(line, start, where, seen):
+    try:
+        j = json.loads(line)
+        if datetime.datetime.fromisoformat(j["timestamp"].replace("Z", "+00:00")).timestamp() < start:
+            return
+        m = j.get("message") or {}
+        n = sum(int(m["usage"].get(k) or 0) for k in TOKEN_FIELDS)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return
+    k = (m["id"], j.get("requestId")) if m.get("id") else where
+    seen[k] = max(n, seen.get(k, 0))
 
 
 def claude_code(tool_kinds):
-    """Most recent live Claude Code session -> activity kind ('think', 'read', 'shell', ..., 'wait') or None."""
+    """What the live Claude Code sessions are doing: {"kind": 'think', 'read', 'shell', ..., 'wait' or None,
+    "waiting": sessions waiting on you, "stopped": when a turn last finished normally}.
+    None when the state can't be read right now, which is not the same as idle."""
     try:
-        with open(CC_STATE, encoding="utf-8") as f:
-            ss = json.load(f).get("sessions", {})
-    except Exception:
+        names = [n for n in os.listdir(CC_SESSIONS) if n.endswith(".json")]
+    except FileNotFoundError:
+        names = []
+    except OSError:
         return None
-    now = time.time()
-    live = [s for s in ss.values() if s.get("state") in ("working", "waiting") and now - s.get("ts", 0) / 1000 < CC_STALE]
-    if not live:
-        return None
-    s = max(live, key=lambda s: s.get("ts", 0))
-    if s.get("state") == "waiting":
-        return "wait"
-    base = (s.get("tool") or "").split("__")[-1]
-    for kind, names in tool_kinds:
-        if base in names:
-            return kind
-    return "think"
+    now, live, stopped = time.time(), [], 0.0
+    for n in names:
+        try:
+            with open(os.path.join(CC_SESSIONS, n), encoding="utf-8") as f:
+                s = json.load(f)
+            ts = s.get("ts", 0) / 1000
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        except (ValueError, AttributeError, TypeError):
+            continue
+        stopped = max(stopped, s.get("stopped", 0) / 1000)
+        if s.get("state") in ("working", "waiting") and now - ts < CC_STALE:
+            live.append(s)
+    waiting = sum(s["state"] == "waiting" for s in live)
+    kind = None
+    if waiting:
+        kind = "wait"
+    elif live:
+        base = (max(live, key=lambda s: s["ts"]).get("tool") or "").split("__")[-1]
+        kind = next((k for k, tools in tool_kinds if base in tools), "think")
+    return {"kind": kind, "waiting": waiting, "stopped": stopped}

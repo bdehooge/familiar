@@ -7,9 +7,9 @@
   python tools/frames.py preview personas/NAME/frames
       writes _strips.png (every mood as a strip) and _onion.png (all frames averaged: blur = jitter)
 
-Needs: pillow, numpy, scipy.
+Needs: pillow, numpy, scipy (pip install -e ".[art]").
 """
-import argparse, glob, os, re, sys
+import argparse, glob, os, re, sys, tempfile
 import numpy as np
 from PIL import Image
 from scipy import ndimage
@@ -18,15 +18,15 @@ MOODS = ["idle", "sleep", "happy", "alert", "think", "gpu", "work", "wait", "sad
 MAXSHIFT = 60
 
 
-def key_green(path):
-    """RGBA array with the chroma-green background keyed out and green spill removed."""
+def key_green(path, key="green"):
+    """RGBA array with the chroma background (green, or magenta for green characters) keyed out and its spill removed."""
     im = np.asarray(Image.open(path).convert("RGB")).astype(np.int32)
     r, g, b = im[..., 0], im[..., 1], im[..., 2]
-    gdom = g - np.maximum(r, b)
-    alpha = np.clip(255 - (gdom - 40) * 255 // 80, 0, 255).astype(np.uint8)
-    g2 = np.where(gdom > 0, np.maximum(r, b), g)
-    return np.dstack([r, g2, b, alpha]).astype(np.uint8)
-
+    dom = g - np.maximum(r, b) if key == "green" else np.minimum(r, b) - g
+    alpha = np.clip(255 - (dom - 40) * 255 // 80, 0, 255).astype(np.uint8)
+    spill = np.maximum(dom, 0)
+    rgb = [r, g - spill, b] if key == "green" else [r - spill, g, b - spill]
+    return np.dstack(rgb + [alpha]).astype(np.uint8)
 
 def cells(rgba, cols, rows):
     """Crop the main subject out of each grid cell (drops stray specks), row-major order."""
@@ -60,6 +60,9 @@ def cells(rgba, cols, rows):
         keep = ids[cnt > max(300, cnt.max() * 0.02)]
         m = np.isin(cell, keep) & mask[y0:y1, x0:x1]
         ys, xs = np.where(m)
+        if not len(ys):      # only a neighbour's edge reaches into this cell
+            out.append(None)
+            continue
         c = rgba[y0:y1, x0:x1][ys.min():ys.max() + 1, xs.min():xs.max() + 1].copy()
         c[..., 3] = np.where(m[ys.min():ys.max() + 1, xs.min():xs.max() + 1], c[..., 3], 0)
         out.append(c)
@@ -124,7 +127,9 @@ def cmd_base(a):
     cols, rows = grid(a.grid)
     moods = a.moods.split(",")
     os.makedirs(a.out, exist_ok=True)
-    cs = cells(key_green(a.sheet), cols, rows)
+    cs = cells(key_green(a.sheet, a.key), cols, rows)
+    if not any(c is not None for c in cs):
+        sys.exit("no character found in %s (background should be plain %s)" % (a.sheet, a.key))
     target = max(c.shape[0] for c in cs if c is not None)
     for mood, c in zip(moods, cs):
         if c is None:
@@ -141,17 +146,29 @@ def cmd_anim(a):
         sys.exit("run `base` first: missing " + base_p)
     base_im = Image.open(base_p).convert("RGBA")
     base = np.asarray(base_im.crop(base_im.getbbox()))  # a previous anim run leaves registration padding on the base
-    cs = [c for c in cells(key_green(a.sheet), cols, rows) if c is not None]
+    cs = cells(key_green(a.sheet, a.key), cols, rows)
+    empty = [i + 1 for i, c in enumerate(cs) if c is None]
+    cs = [c for c in cs if c is not None]
+    if not cs:
+        sys.exit("no character found in %s (background should be plain %s); kept the old frames" % (a.sheet, a.key))
+    if empty:
+        print("WARNING %s: cells %s are empty, so the loop is shorter" % (a.mood, empty))
     # Scale the animation to the base pose by body area (sqrt), median over frames: robust to wide/flat poses and
     # to one stretched frame, where bounding-box height is not.
     area = lambda a: float((a[..., 3] > 128).sum())
     k = (area(base) / float(np.median([area(c) for c in cs]))) ** 0.5
     cs = [resize(c, k) for c in cs]
     imgs, shifts = register([base] + cs)
+    # Save the whole new set first, then swap it in: a failure here leaves the old frames alone.
+    names = ["%s_%d.png" % (a.mood, i) for i in range(len(imgs))]
+    with tempfile.TemporaryDirectory(dir=a.out) as tmp:
+        for name, im in zip(names, imgs):
+            im.save(os.path.join(tmp, name), optimize=True)
+        for name in names:
+            os.replace(os.path.join(tmp, name), os.path.join(a.out, name))
     for f in glob.glob(os.path.join(a.out, a.mood + "_*.png")):
-        os.remove(f)
-    for i, im in enumerate(imgs):
-        im.save(os.path.join(a.out, "%s_%d.png" % (a.mood, i)), optimize=True)
+        if os.path.basename(f) not in names:
+            os.remove(f)
     print(a.mood, "%d frames (base + %d), scale %.3f, shifts %s" % (len(imgs), len(cs), k, [(int(y), int(x)) for y, x in shifts[1:]]))
     bad = unaligned(shifts)
     if bad:
@@ -204,6 +221,8 @@ def main():
     n.add_argument("mood")
     n.add_argument("--out", required=True)
     n.add_argument("--grid", default="3x3")
+    for x in (b, n):
+        x.add_argument("--key", choices=["green", "magenta"], default="green", help="background color to remove; magenta for green characters")
     p = sub.add_parser("preview")
     p.add_argument("folder")
     a = ap.parse_args()

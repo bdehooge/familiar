@@ -1,21 +1,22 @@
-"""Claude Code hook handler: `python -m familiar.hook` (wired by `python -m familiar.install`).
+"""Claude Code hook handler, wired by "python -m familiar.install" and run by its full path.
 
-Reads the hook JSON on stdin and records per-session state in ~/.familiar/cc_state.json.
-Never prints, never blocks, always exits 0 so it can't disturb Claude Code.
+Reads the hook JSON on stdin and records each session's state in its own file under ~/.familiar/sessions.
+Never prints, never blocks for long, always exits 0 so it can't disturb Claude Code. Standard library only.
 """
-import json, os, sys, time
+import hashlib, json, os, sys, time
 
-STATE = os.path.join(os.path.expanduser("~"), ".familiar", "cc_state.json")
-
+SESSIONS = os.path.join(os.path.expanduser("~"), ".familiar", "sessions")
+KEEP_SEC = 6 * 3600
 
 # Tools that block on the user. They only show up as PreToolUse, never as a Notification.
 ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 # Notification types that mean "nothing to approve": the 60s idle nudge, login done.
 IDLE_NOTES = ("idle_prompt", "auth_success")
+TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 
 
 def state_for(ev, h):
-    if ev in ("Stop", "SessionEnd"):
+    if ev in ("Stop", "StopFailure", "Interrupt", "SessionEnd"):
         return "idle"
     if ev == "Notification":
         kind = h.get("notification_type") or ""
@@ -29,29 +30,114 @@ def state_for(ev, h):
     return "working"
 
 
+def step(prev, ev, h, ts):
+    """The session's next state, or None when this event should not change it."""
+    if ts < prev.get("ts", 0):
+        return None      # tool hooks run in the background, so an older event can finish after a newer one
+    if ev in TOOL_EVENTS:
+        if h.get("agent_id") and prev.get("state") == "idle":
+            return None      # a background agent still busy after the turn ended
+        if prev.get("wait_id") and prev["wait_id"] != h.get("tool_use_id"):
+            return None      # another tool, while a question is still open
+    state = state_for(ev, h)
+    tool = ""
+    if ev == "PreToolUse":
+        tool = h.get("tool_name") or ""
+    elif state == "working" and ev != "UserPromptSubmit" and prev.get("state") == "working":
+        tool = prev.get("tool", "")
+    new = {"state": state, "tool": tool, "event": ev, "ts": ts,
+           "stopped": ts if ev == "Stop" else prev.get("stopped", 0)}      # last normal finish
+    if ev == "PreToolUse" and state == "waiting" and h.get("tool_use_id"):
+        new["wait_id"] = h["tool_use_id"]
+    return new
+
+
+def started_ms():
+    """When this process was created. Startup time varies, so this orders events better than the clock does later."""
+    now = time.time() * 1000
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.WinDLL("kernel32")
+            k.GetCurrentProcess.restype = ctypes.c_void_p
+            k.GetProcessTimes.argtypes = [ctypes.c_void_p] * 5
+            t = [ctypes.c_uint64() for _ in range(4)]
+            if k.GetProcessTimes(k.GetCurrentProcess(), *[ctypes.byref(x) for x in t]):
+                ms = t[0].value / 1e4 - 11644473600000
+                if 0 <= now - ms < 60000:
+                    return ms
+        except Exception:
+            pass
+    return now
+
+
+def lock(path):
+    for _ in range(40):
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except OSError:
+            try:
+                if time.time() - os.path.getmtime(path) > 5:
+                    os.remove(path)      # left behind by a hook that was killed
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.025)
+    return False
+
+
+def record(h, ev, ts):
+    os.makedirs(SESSIONS, exist_ok=True)
+    sid = hashlib.sha256(str(h.get("session_id") or "unknown").encode("utf-8", "replace")).hexdigest()[:24]
+    path = os.path.join(SESSIONS, sid + ".json")
+    tmp, lk = "%s.%d.tmp" % (path, os.getpid()), path + ".lock"
+    held = lock(lk)
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                prev = json.load(f)
+        except (OSError, ValueError):
+            prev = {}
+        new = step(prev, ev, h, ts)
+        if new is None:
+            return
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(new, f)
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:      # Familiar is reading it right now
+                time.sleep(0.025)
+    finally:
+        for p in ([tmp] if os.path.exists(tmp) else []) + ([lk] if held else []):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def cleanup():
+    old = time.time() - KEEP_SEC
+    for name in os.listdir(SESSIONS):
+        p = os.path.join(SESSIONS, name)
+        try:
+            if os.path.getmtime(p) < old:
+                os.remove(p)
+        except OSError:
+            pass
+
+
 def main():
     try:
-        h = json.loads(sys.stdin.read() or "{}")
-        ev = h.get("hook_event_name") or (sys.argv[1] if len(sys.argv) > 1 else "")
-        sid = h.get("session_id") or "unknown"
-        state = state_for(ev, h)
-        try:
-            with open(STATE, encoding="utf-8") as f:
-                cur = json.load(f)
-        except Exception:
-            cur = {}
-        ss = cur.get("sessions", {})
-        now = time.time() * 1000
-        for k in [k for k, v in ss.items() if now - v.get("ts", 0) > 6 * 3600e3]:
-            del ss[k]
-        prev = ss.get(sid, {})
-        tool = h.get("tool_name", "") if ev == "PreToolUse" else ("" if ev == "UserPromptSubmit" or state != "working" else prev.get("tool", ""))
-        ss[sid] = {"state": state, "tool": tool, "event": ev, "ts": now}
-        os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        tmp = "%s.%d.tmp" % (STATE, os.getpid())
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"sessions": ss}, f)
-        os.replace(tmp, STATE)
+        ts = started_ms()
+        h = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+        ev = h.get("hook_event_name") or ""
+        if ev:
+            record(h, ev, ts)
+        if ev == "UserPromptSubmit":
+            cleanup()
     except Exception:
         pass
     sys.exit(0)

@@ -70,16 +70,28 @@ def until(iso):
 
 
 def wrap(dr, text, width, fnt):
+    """Up to 6 lines that fit width. Words that are too long (file paths) are split; dropped text ends in an ellipsis."""
+    fits = lambda s: dr.textlength(s, font=fnt) <= width
     lines, cur = [], ""
     for w in text.split():
         nxt = (cur + " " + w).strip()
-        if dr.textlength(nxt, font=fnt) <= width:
+        if fits(nxt):
             cur = nxt
-        else:
+            continue
+        if cur:
             lines.append(cur)
-            cur = w
+        while len(w) > 1 and not fits(w):
+            n = next((i for i in range(len(w) - 1, 1, -1) if fits(w[:i])), 1)
+            lines.append(w[:n])
+            w = w[n:]
+        cur = w
     lines.append(cur)
-    return lines[:6]
+    if len(lines) > 6:
+        last = lines[5]
+        while last and not fits(last + chr(8230)):
+            last = last[:-1]
+        lines = lines[:5] + [last + chr(8230)]
+    return lines
 
 
 HW_H, USAGE_H, ROW_H = 64, 60, 15
@@ -167,7 +179,7 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
             dr.text((lx + label_w, yy + 1), note, font=F_HEAD, fill=DIM)
         yy += ROW_H
     if codex and (codex.get("primary") or codex.get("secondary")):
-        usage_row(yy, "CODEX", [(v["name"], v) for v in (codex.get("primary"), codex.get("secondary")) if v])
+        usage_row(yy, "CODEX", [(v["name"], v) for v in (codex.get("primary"), codex.get("secondary")) if v], codex.get("stale"))
         yy += 15
     if tokens is not None:
         dr.text((lx, yy + 1), "TODAY", font=F_HEAD, fill=DIM)
