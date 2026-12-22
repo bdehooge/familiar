@@ -43,6 +43,20 @@ def test_included_personas_have_different_names():
     assert {"Orion", "Ducky"} <= set(names) and len(names) == len(set(names))
 
 
+def test_frame_order_sets_the_pace(tmp_path, monkeypatch):
+    cfg = {"name": "A", "frame_sec": {"idle": 0.1}, "frame_order": {"idle": [0, 0, 1, 9], "work": [], "wait": ["x"], "sad": 3}}
+    me = pet(tmp_path, monkeypatch, make(tmp_path, "a", cfg=json.dumps(cfg)))
+    assert me.p.frame_order == {"idle": [0, 0, 1, 9]}
+    me.mood, clock = "idle", [100.0]
+    me.mood_t0 = 100.0
+    monkeypatch.setattr(app.time, "time", lambda: clock[0])
+    seen = []
+    for i in range(5):
+        clock[0] = 100.05 + i / 10
+        seen.append(me.frame())
+    assert seen == [0, 0, 1, 0, 0]      # 9 does not exist, so it shows the base pose
+
+
 def test_switch_is_immediate_and_remembered(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text('{"persona": "old", "claude_accounts": [{"dir": "x"}]}')
     me = pet(tmp_path, monkeypatch, make(tmp_path, "a"))

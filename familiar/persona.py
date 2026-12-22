@@ -65,6 +65,9 @@ class Persona:
         self.greeting = self.cfg.get("greeting") or (self.name + " is here. Right-click for options.")
         self.frame_sec = {m: positive(v, 0.25) for m, v in (self.cfg.get("frame_sec") or {}).items()}
         self.scale = positive(self.cfg.get("scale"), 0.5)
+        # Optional playing order per mood, as frame numbers: repeat one to hold it, so a blink can be quick
+        self.frame_order = {m: v for m, v in (self.cfg.get("frame_order") or {}).items()
+                            if isinstance(v, list) and v and all(type(i) is int and i >= 0 for i in v)}
 
     def frames(self, mood):
         """Sorted frame paths for a mood: [base, anim1..animN]."""

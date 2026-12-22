@@ -513,6 +513,10 @@ class Familiar:
             return 0
         t = time.time() - self.mood_t0
         sec = self.p.frame_sec.get(self.mood, 0.25)
+        order = self.p.frame_order.get(self.mood)
+        if order:
+            i = order[int(t / sec) % len(order)]
+            return i if i < len(fr) else 0
         if t < sec:
             return 0  # base pose first, then loop the animation frames
         return 1 + int((t - sec) / sec) % (len(fr) - 1)
