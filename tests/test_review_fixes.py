@@ -326,6 +326,38 @@ def test_hanging_renewal_waits_half_an_hour(monkeypatch):
     assert sum(tried) == 2
 
 
+@windows
+def test_usage_survives_a_restart_and_backs_off(monkeypatch):
+    asked, clock, answer = [], [1e9], [None]
+    monkeypatch.setattr(app, "log", lambda m: None)
+    monkeypatch.setattr(app, "time", types.SimpleNamespace(time=lambda: clock[0]))
+
+    def usage(d, renew):
+        asked.append(clock[0])
+        if answer[0]:
+            raise answer[0]
+        return {"five": {"pct": 7}, "week": {"pct": 4}}
+    monkeypatch.setattr(sources, "claude_usage", usage)
+    new = lambda: app.Poller([], [{"label": "S", "dir": "x", "renew": False}])
+    p, st = new(), {}
+    p.poll_account(0, st)
+    clock[0] += 60
+    p, st = new(), {}      # restarted a minute later: numbers are there, nobody asks again
+    p.poll_account(0, st)
+    row = p.data["claude"][0]
+    assert row["five"]["pct"] == 7 and not row["stale"] and len(asked) == 1
+    clock[0] += 3600
+    answer[0] = sources.urllib.error.HTTPError("u", 429, "limited", {}, None)
+    p, st = new(), {}
+    assert p.data["claude"][0]["stale"]
+    for _ in range(2000):
+        p.poll_account(0, st)
+        clock[0] += 5
+    assert p.data["claude"][0]["week"]["pct"] == 4 and p.data["claude"][0]["stale"]
+    assert [round((b - a) / 60) for a, b in zip(asked[1:], asked[2:])] == [20, 40, 60]
+
+
+@windows
 def test_renewal_prompt_uses_no_provider_settings(monkeypatch):
     seen = []
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")

@@ -16,6 +16,7 @@ HOME = os.path.expanduser("~")
 CFG_DIR = os.path.join(HOME, ".familiar")
 CFG = os.path.join(CFG_DIR, "config.json")
 LOGF = os.path.join(CFG_DIR, "familiar.log")
+USAGE = os.path.join(CFG_DIR, "usage.json")      # last reading per account, so a restart neither forgets nor asks again
 CH_STATS, CH_BARE = 470, 360
 GPU_BUSY, HOT_C, COOL_C, SAD_PCT = 60, 83, 78, 95
 TOOL_KINDS = [("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_image", "sessions_history", "sessions_search")),
@@ -108,6 +109,19 @@ class Poller(threading.Thread):
         self.plugins, self.accounts, self.lock = plugins, accounts, threading.Lock()
         self.data = {"system": None, "claude": [{"label": a["label"]} for a in accounts], "codex": None, "tokens": None, "err": None, "alerts": None}      # alerts: None until the first poll
         self.last_alerts, self.plugin_err = {}, {}
+        self.saved = self.load_saved()
+
+    def load_saved(self):
+        """Show the last readings straight away, greyed out until they are refreshed."""
+        try:
+            saved = files.read_json(USAGE)
+        except (OSError, ValueError):
+            return {}
+        for a, row in zip(self.accounts, self.data["claude"]):
+            s = saved.get(a["dir"])
+            if isinstance(s, dict) and time.time() - s.get("at", 0) < 86400:
+                row.update(five=s.get("five"), week=s.get("week"), stale=time.time() - s["at"] > 2 * USAGE_SEC)
+        return saved
 
     def put(self, **kw):
         with self.lock:
@@ -118,13 +132,22 @@ class Poller(threading.Thread):
         a, now, row = self.accounts[i], time.time(), dict(self.data["claude"][i])
         if now < state.get("next", 0):
             return
+        if not state:      # first time since the start: a recent saved reading is good enough
+            state["next"] = (self.saved.get(a["dir"]) or {}).get("at", 0) + USAGE_SEC
+            if now < state["next"] <= now + USAGE_SEC:
+                return
         state["next"] = now + USAGE_SEC
         renew = a["renew"] and now >= state.get("renew", 0)
         if renew and self.needs_login(a):
             state["renew"] = now + RENEW_SEC      # set first, so a renewal that hangs isn't tried again right away
         try:
             row = dict(sources.claude_usage(a["dir"], renew), label=a["label"])
-            state["error"] = None
+            state["error"], state["limited"] = None, 0
+            self.saved[a["dir"]] = {"at": now, "five": row.get("five"), "week": row.get("week")}
+            try:
+                files.write_json(USAGE, self.saved)
+            except OSError:
+                pass
         except Exception as e:
             if isinstance(e, sources.LoginError):
                 note = str(e)
@@ -133,7 +156,8 @@ class Poller(threading.Thread):
             else:
                 note = "usage unavailable"
                 if isinstance(e, urllib.error.HTTPError) and e.code == 429:
-                    state["next"] = now + BACKOFF_SEC
+                    state["limited"] = state.get("limited", 0) + 1      # keep getting refused: wait 20, 40, then 60 min
+                    state["next"] = now + BACKOFF_SEC * min(state["limited"], 3)
             row.update(note=note, stale=True)
             if state.get("error") != str(e):      # log each new problem once
                 state["error"] = str(e)
