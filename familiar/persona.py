@@ -32,6 +32,25 @@ def positive(v, default):
     return v if 0 < v < 1000 else default
 
 
+def find_personas(folders):
+    """[(name, folder)] of every persona directly inside the given folders, sorted by name. Broken ones are left out."""
+    out, seen = [], set()
+    for root in folders:
+        for cfg in sorted(glob.glob(os.path.join(glob.escape(root), "*", "persona.json"))):
+            folder = os.path.dirname(os.path.abspath(cfg))
+            key = os.path.normcase(os.path.realpath(folder))
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                p = Persona(folder)
+                if p.frames("idle"):
+                    out.append((str(p.name), folder))
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+    return sorted(out, key=lambda x: x[0].lower())
+
+
 class Persona:
     def __init__(self, folder):
         self.folder = os.path.abspath(folder)

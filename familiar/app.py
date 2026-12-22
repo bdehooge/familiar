@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from . import files, render, sources
-from .persona import Persona
+from .persona import MOODS, Persona, find_personas
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
 
@@ -27,6 +27,7 @@ TOOL_KINDS = [("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_imag
               ("media", ("image_generate", "music_generate", "video_generate"))]
 WORK_KINDS = ("shell", "edit")
 SIZES, SIZE_MIN, SIZE_MAX, SIZE_ID = (75, 100, 125, 150, 175, 200, 250), 0.5, 3.0, 20      # SIZE_ID: menu ids
+PERSONA_ID, MAX_PERSONAS = 100, 40
 USAGE_SEC, BACKOFF_SEC, RENEW_SEC = 300, 1200, 1800      # the usage endpoint rate-limits hard, so poll gently
 
 
@@ -87,6 +88,15 @@ def default_persona():
     here = os.path.dirname(os.path.abspath(__file__))
     found = [os.path.join(d, "personas", "orion9") for d in (here, os.path.dirname(here))]
     return next((p for p in found if os.path.exists(os.path.join(p, "persona.json"))), found[-1])
+
+
+def load_sprites(persona):
+    """Frame files per mood. ValueError when there is nothing to show."""
+    sprites = {m: persona.frames(m) for m in MOODS}
+    sprites = {m: files for m, files in sprites.items() if files}
+    if "idle" not in sprites:
+        raise ValueError("This persona has no idle frames: " + persona.folder)
+    return sprites
 
 
 class Poller(threading.Thread):
@@ -209,14 +219,8 @@ class Poller(threading.Thread):
 class Familiar:
     def __init__(self, persona, cfg):
         self.p, self.cfg = persona, cfg
-        self.sprites, self.scaled = {}, {}      # frame files per mood; frames scaled on first use
+        self.sprites, self.scaled = load_sprites(persona), {}      # frame files per mood; frames scaled on first use
         self.drag, self.accounts = None, sources.claude_accounts(cfg)
-        for mood in ("idle", "sleep", "happy", "alert", "think", "work", "wait", "sad", "gpu"):
-            files = persona.frames(mood)
-            if files:
-                self.sprites[mood] = files
-        if "idle" not in self.sprites:
-            raise ValueError("This persona has no idle frames: " + persona.folder)
         self.show_stats = cfg.get("stats", True)
         # Hardware table: "auto" (default) shows it once a CPU sensor source (Afterburner / LibreHardwareMonitor)
         # is found; true/false pins it. The usage rows below it always show with the footer.
@@ -247,8 +251,30 @@ class Familiar:
             self.scaled[f] = self.load(f)
         return self.scaled[f]
 
+    def personas(self):
+        """Personas to offer in the menu: the included ones, ~/.familiar/personas, and those next to the current one."""
+        return find_personas([os.path.dirname(default_persona()), os.path.join(CFG_DIR, "personas"), os.path.dirname(self.p.folder)])[:MAX_PERSONAS]
+
+    def switch_persona(self, folder):
+        """Change persona without a restart. Everything is loaded first, so a broken one leaves the current pet alone."""
+        try:
+            persona = Persona(folder)
+            sprites = load_sprites(persona)
+            for files_ in sprites.values():
+                with Image.open(files_[0]) as im:
+                    im.load()
+        except Exception as e:
+            log("switch persona %s: %s" % (folder, e))
+            self.say("I couldn't load that persona, so I'm staying.", 6)
+            return False
+        self.p, self.sprites, self.scaled = persona, sprites, {}
+        self.mood, self.mood_t0, self.last_key = "idle", time.time(), None
+        self.say(persona.greeting, 6)
+        self.save(persona=persona.folder.replace("\\", "/"))
+        return True
+
     # -- persistence
-    def save(self):
+    def save(self, **extra):
         try:
             c = files.read_json(CFG)
         except (OSError, ValueError) as e:      # someone is editing it: never overwrite what we can't read
@@ -258,7 +284,7 @@ class Familiar:
                 self.say("There's a mistake in config.json, so I'm leaving it alone and not saving changes.", 12)
             return
         self.cfg_warned = False
-        c.update(x=self.x, y=self.y, size=self.size, dpi_aware=True, stats=self.show_stats, hardware=self.hardware, dismissed=self.dismissed)
+        c.update(x=self.x, y=self.y, size=self.size, dpi_aware=True, stats=self.show_stats, hardware=self.hardware, dismissed=self.dismissed, **extra)
         try:
             files.write_json(CFG, c)
         except OSError as e:
@@ -534,6 +560,12 @@ class Familiar:
         for i, pct in enumerate(SIZES):
             user32.AppendMenuW(sub, 0x8 if round(self.size * 100) == pct else 0, SIZE_ID + i, "%d%%" % pct)
         user32.AppendMenuW(m, 0x10, sub, "Size (or Ctrl + mouse wheel)")      # DestroyMenu(m) frees the submenu too
+        personas = self.personas()
+        if len(personas) > 1:
+            sub, here = user32.CreatePopupMenu(), os.path.normcase(os.path.realpath(self.p.folder))
+            for i, (name, folder) in enumerate(personas):
+                user32.AppendMenuW(sub, 0x8 if os.path.normcase(os.path.realpath(folder)) == here else 0, PERSONA_ID + i, name.replace("&", "&&"))
+            user32.AppendMenuW(m, 0x10, sub, "Personas")
         user32.AppendMenuW(m, 0, 2, "Hide for 1 hour")
         if self.poller.data.get("alerts"):
             user32.AppendMenuW(m, 0x800, 0, None)
@@ -569,6 +601,8 @@ class Familiar:
             self.say("Dismissed. I'll speak up if something new breaks.", 6)
         elif SIZE_ID <= cmd < SIZE_ID + len(SIZES):
             self.set_size(SIZES[cmd - SIZE_ID] / 100)
+        elif PERSONA_ID <= cmd < PERSONA_ID + len(personas):
+            self.switch_persona(personas[cmd - PERSONA_ID][1])
         elif cmd == 9:
             user32.PostMessageW(self.hwnd, w32.WM_CLOSE, 0, 0)
         self.render(force=True)

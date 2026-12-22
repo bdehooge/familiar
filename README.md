@@ -38,7 +38,7 @@ The installer covers your normal Claude Code folder and every account in Familia
 
 ## Included personas
 
-Both are free and live in `personas/`. To switch, point `"persona"` in the [config](#config-familiarconfigjson) at the folder and restart Familiar.
+Free, in `personas/`. Right-click your pet > **Personas** to switch; it happens right away and is remembered. Your own personas show up there too when their folders are in `~/.familiar/personas/`.
 
 - **Orion** (`personas/orion9`): a white spirit fox with circuit markings. The default.
 - **Ducky** (`personas/ducky`): a rubber duck in tiny glasses and a teal bow tie, for rubber duck debugging.
@@ -59,7 +59,7 @@ A persona is a folder: `persona.json` + `frames/<mood>_<n>.png`. Frame 0 is the 
    ```
    This makes 10 images: one 3×3 sheet with all 9 base poses (from your reference), then one 3×3 animation sheet per mood (from that mood's base pose, so the character stays on-model). Each sheet is keyed, cut and aligned automatically; reruns skip finished moods and never replace frames you fixed by hand.
 4. Check `frames/_strips.png` (every animation) and `frames/_onion.png` (all frames averaged: sharp body = stable, blur = jitter). Regenerate a bad mood with `--only <mood>` after deleting `gen/<mood>.png`.
-5. Point Familiar at it: `"persona": "C:/path/to/personas/<you>"` in `~/.familiar/config.json`.
+5. Right-click > Personas to pick it, or set `"persona": "C:/path/to/personas/<you>"` in `~/.familiar/config.json`.
 
 Tips: image models drift, so expect to rerun one or two moods. Some return a different grid (a 2×3 or a repeated cell); `tools/frames.py anim <sheet> <mood> --out personas/<you>/frames --grid 2x3` handles other grids.
 
@@ -107,7 +107,7 @@ Nothing leaves your machine except those usage requests (Anthropic, and OpenAI i
 Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus 5.6, GPT-6.3 Astra, Gemini 4 Neon). The bugs it found are fixed.
 
 **Next: features**
-- Tray icon (show, hide, reset position, quit), start with Windows, persona picker
+- Tray icon (show, hide, reset position, quit), start with Windows
 - Session list with a waiting count
 - Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
 - `python -m familiar.doctor` to check an install
