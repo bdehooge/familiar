@@ -19,6 +19,19 @@ def test_hardware_table_is_optional():
         assert img.getpixel((150, 300 - h + 4))[3] > 0
 
 
+def test_components_are_rows_and_readings_are_columns():
+    from unittest.mock import Mock
+    dr = Mock()
+    dr.textlength = lambda s, font: len(s) * 6
+    render.hardware_table(dr, 0, 322, 10, 5, 72, 76, SYS["cpu"], {}, SYS["ram"])
+    lines = {}
+    for c in dr.text.call_args_list:
+        (x, y), s = c.args
+        lines.setdefault(round((y - 5) / 15), []).append((x, s))
+    assert [[s for _, s in sorted(lines[r])] for r in range(4)] == [
+        ["LOAD %", "TEMP " + chr(176) + "C", "POWER W"], ["CPU", "30", "63", "73"], ["GPU", "-", "-", "-"], ["RAM", "70", "9.0G free", "of 31G"]]
+
+
 def test_afterburner_parse():
     hdr = struct.pack("<IIIII", 0x4D41484D, 0x20000, 32, 3, 1324) + b"\0" * 12
     def entry(name, val, units):

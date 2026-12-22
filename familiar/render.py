@@ -108,10 +108,10 @@ def footer_h(hardware=True, accounts=1):
 
 
 def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=True):
-    """Optional hardware table:   CPU   GPU   RAM
-                       LOAD %    12    87    61
-                       TEMP °C   63    62  9.1G free
-                       POWER W   73   173  of 31G
+    """Optional hardware table:   LOAD %  TEMP °C  POWER W
+                       CPU      12      63       73
+                       GPU      87      62      173
+                       RAM      61  9.1G free  of 31G
        then CLAUDE 5h/wk %, CODEX window % (when signed in) and tokens today."""
     dr.rounded_rectangle([x0, y0, x0 + w, y0 + footer_h(hardware, len(claude_rows(claude))) - 2], radius=11, fill=BG, outline=EDGE, width=1)
     cpu, gpu, ram = (sysd or {}).get("cpu", {}), (sysd or {}).get("gpu", {}), (sysd or {}).get("ram", {})
@@ -127,28 +127,26 @@ def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=T
 
 
 def hardware_table(dr, x0, w, lx, top, label_w, col_w, cpu, gpu, ram):
-    for i, h in enumerate(("CPU", "GPU", "RAM")):
-        cx = lx + label_w + col_w * i + col_w / 2
-        dr.text((cx - dr.textlength(h, font=F_HEAD) / 2, top), h, font=F_HEAD, fill=DIM)
+    """One row per component, one column per reading. Cells: (value, warm from, hot from, format)."""
+    def centered(i, y, s, fnt, fill):
+        dr.text((lx + label_w + col_w * (i + 0.5) - dr.textlength(s, font=fnt) / 2, y), s, font=fnt, fill=fill)
+
+    for i, h in enumerate(("LOAD %", "TEMP °C", "POWER W")):
+        centered(i, top, h, F_HEAD, DIM)
+    free = ram.get("free_gb")      # RAM has no temp or power: show free and total instead
     rows = [
-        ("LOAD %", [(cpu.get("load"), 70, 90, "%d"), (gpu.get("load"), 70, 90, "%d"), (ram.get("load"), 75, 90, "%d")]),
-        ("TEMP °C", [(cpu.get("temp"), 75, 88, "%d"), (gpu.get("temp"), 70, 80, "%d"), (None, 0, 0, "")]),
-        ("POWER W", [(cpu.get("power"), 1e9, 1e9, "%d"), (gpu.get("power"), 1e9, 1e9, "%d"), (None, 0, 0, "")]),
+        ("CPU", [(cpu.get("load"), 70, 90, "%d"), (cpu.get("temp"), 75, 88, "%d"), (cpu.get("power"), 1e9, 1e9, "%d")]),
+        ("GPU", [(gpu.get("load"), 70, 90, "%d"), (gpu.get("temp"), 70, 80, "%d"), (gpu.get("power"), 1e9, 1e9, "%d")]),
+        ("RAM", [(ram.get("load"), 75, 90, "%d"), (free, 0, 0, "%.1fG free"), (ram.get("total_gb") if free is not None else None, 1e9, 1e9, "of %.0fG")]),
     ]
-    if ram.get("free_gb") is not None:  # RAM has no temp/power: show free and total instead
-        rows[1][1][2] = (ram["free_gb"], -1, -1, "%.1fG free")
-        rows[2][1][2] = (ram.get("total_gb"), 1e9, 1e9, "of %.0fG")
     for r, (label, cells) in enumerate(rows):
         y = top + 15 + r * 15
         dr.text((lx, y), label, font=F_HEAD, fill=DIM)
         for i, (v, warm, hot, fmt) in enumerate(cells):
-            if label == "TEMP °C" and i == 2 and v is not None:
+            col = level(v, warm, hot)
+            if label == "RAM" and i == 1 and v is not None:      # less free is worse
                 col = HOT if v < 2.5 else (WARM if v < 4 else COOL)
-            else:
-                col = level(v, warm, hot)
-            s = (fmt % v) if v is not None and fmt else "–"
-            cx = lx + label_w + col_w * i + col_w / 2
-            dr.text((cx - dr.textlength(s, font=F_CELL) / 2, y - 1), s, font=F_CELL, fill=col if v is not None else DIM)
+            centered(i, y - 1, fmt % v if v is not None else "-", F_CELL, col)
 
 
 def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
