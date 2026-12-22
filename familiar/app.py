@@ -21,7 +21,7 @@ CH_STATS, CH_BARE = 470, 360
 GPU_BUSY, HOT_C, COOL_C, SAD_PCT = 60, 83, 78, 95
 TOOL_KINDS = [("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_image", "sessions_history", "sessions_search")),
               ("shell", ("Bash", "PowerShell", "exec", "process", "terminal")),
-              ("edit", ("Edit", "Write", "MultiEdit", "NotebookEdit")),
+              ("edit", ("Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch")),
               ("web", ("WebFetch", "WebSearch", "web_fetch", "web_search", "browser")),
               ("agent", ("Agent", "Task", "sessions_spawn", "sessions_send", "subagents", "Workflow")),
               ("memory", ("memory_search", "memory_get")),
@@ -232,7 +232,7 @@ class Poller(threading.Thread):
             if now >= next_tokens:
                 next_tokens = now + 60
                 try:
-                    d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR])
+                    d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR], codex=self.codex)
                 except Exception:
                     pass
             d["alerts"] = self.poll_alerts()

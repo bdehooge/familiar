@@ -2,7 +2,7 @@
 
 - system():        CPU / GPU / RAM load, temperature and power for the footer table
 - claude_usage():  Claude plan 5-hour and weekly utilization (same endpoint Claude Code's /usage shows)
-- tokens_today():  tokens Claude Code used today, summed from local transcripts
+- tokens_today():  Claude Code and Codex tokens today, summed from local transcripts
 - claude_code():   what Claude Code is doing right now (written by familiar.hook)
 """
 import datetime, glob, json, os, shutil, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
@@ -313,7 +313,21 @@ _tok = {"key": None, "pos": {}, "seen": {}}
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
-def tokens_today(folders=(CLAUDE_DIR,)):
+def tokens_today(folders=None, codex=True):
+    """Keep either total visible if the other source fails."""
+    try:
+        total = _claude_tokens((CLAUDE_DIR,) if folders is None else folders)
+    except Exception:
+        total = 0
+    if codex:
+        try:
+            total += _codex_tokens()
+        except Exception:
+            pass
+    return total
+
+
+def _claude_tokens(folders):
     """Sum of input + output + cache tokens in today's Claude Code transcripts (projects/**/*.jsonl, subagents included).
     Claude Code can log one response on several lines, so each response counts once. Only new lines are read."""
     today = datetime.date.today()
@@ -356,6 +370,64 @@ def _count(line, start, where, seen):
         return
     k = (m["id"], j.get("requestId")) if m.get("id") else where
     seen[k] = max(n, seen.get(k, 0))
+
+
+_codex_tok = {"key": None, "pos": {}, "seen": {}}
+
+
+def _codex_tokens():
+    home = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+    root = os.path.join(home, "sessions")
+    today = datetime.date.today()
+    key = (today, root)
+    if _codex_tok["key"] != key:
+        _codex_tok.update(key=key, pos={}, seen={})
+    pos, seen = _codex_tok["pos"], _codex_tok["seen"]
+    start = datetime.datetime.combine(today, datetime.time()).timestamp()
+    recent = {os.path.join(root, day.strftime("%Y"), day.strftime("%m"), day.strftime("%d"))
+              for day in (today, today - datetime.timedelta(days=1))}
+    for fn in glob.iglob(os.path.join(glob.escape(root), "*", "*", "*", "rollout-*.jsonl")):
+        try:
+            st = os.stat(fn)
+            # Windows can leave the mtime unchanged until Codex closes the file.
+            if st.st_mtime < start and os.path.dirname(fn) not in recent:
+                continue
+            at, prev = pos.get(fn, (0, None))
+            if st.st_size == at:
+                continue
+            if st.st_size < at:
+                at, prev = 0, None
+            with open(fn, "rb") as f:
+                f.seek(at)
+                for line in f:
+                    if not line.endswith(b"\n"):
+                        break
+                    if b'"token_count"' in line:
+                        prev = _count_codex(line, today, prev, seen)
+                    at += len(line)
+            pos[fn] = at, prev
+        except OSError:
+            continue
+    return sum(seen.values())
+
+
+def _count_codex(line, today, prev, seen):
+    try:
+        j = json.loads(line)
+        if j["type"] != "event_msg" or j["payload"]["type"] != "token_count":
+            return prev
+        info = j["payload"]["info"]
+        total = info["total_token_usage"]["total_tokens"]
+        if total == prev or type(total) is not int:
+            return prev
+        ts = datetime.datetime.fromisoformat(j["timestamp"].replace("Z", "+00:00")).astimezone()
+        if ts.date() == today:
+            last = info["last_token_usage"]["total_tokens"]
+            if type(last) is int and last >= 0:
+                seen[ts, total] = last      # forks can include a copy of the parent's events
+        return total      # yesterday's last total can repeat today
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
+        return prev
 
 
 def claude_code(tool_kinds):

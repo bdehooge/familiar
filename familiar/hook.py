@@ -1,4 +1,4 @@
-"""Claude Code hook handler, wired by "python -m familiar.install" and run by its full path.
+"""Claude Code and Codex hook handler, wired by "python -m familiar.install" and run by its full path.
 
 Reads the hook JSON on stdin and records each session's state in its own file under ~/.familiar/sessions.
 Never prints, never blocks for long, always exits 0 so it can't disturb Claude Code. Standard library only.
@@ -18,6 +18,8 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 def state_for(ev, h):
     if ev in ("Stop", "StopFailure", "Interrupt", "SessionEnd"):
         return "idle"
+    if ev == "PermissionRequest":
+        return "waiting"
     if ev == "Notification":
         kind = h.get("notification_type") or ""
         if kind in IDLE_NOTES:
@@ -37,7 +39,8 @@ def step(prev, ev, h, ts):
     if ev in TOOL_EVENTS:
         if h.get("agent_id") and prev.get("state") == "idle":
             return None      # a background agent still busy after the turn ended
-        if prev.get("wait_id") and prev["wait_id"] != h.get("tool_use_id"):
+        moved_on = ev == "PreToolUse" and prev.get("event") == "PermissionRequest"      # denied: the agent tries something else
+        if prev.get("wait_id") and prev["wait_id"] != h.get("tool_use_id") and not moved_on:
             return None      # another tool, while a question is still open
     state = state_for(ev, h)
     tool = ""
@@ -47,7 +50,7 @@ def step(prev, ev, h, ts):
         tool = prev.get("tool", "")
     new = {"state": state, "tool": tool, "event": ev, "ts": ts,
            "stopped": ts if ev == "Stop" else prev.get("stopped", 0)}      # last normal finish
-    if ev == "PreToolUse" and state == "waiting" and h.get("tool_use_id"):
+    if ev in ("PreToolUse", "PermissionRequest") and state == "waiting" and h.get("tool_use_id"):
         new["wait_id"] = h["tool_use_id"]
     return new
 

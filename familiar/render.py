@@ -183,7 +183,7 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
         yy += 15
     if tokens is not None:
         dr.text((lx, yy + 1), "TODAY", font=F_HEAD, fill=DIM)
-        t = ("%.1fM" % (tokens / 1e6) if tokens >= 1e6 else "%dk" % (tokens // 1000)) + " Claude tokens (incl. cache)"
+        t = ("%.1fM" % (tokens / 1e6) if tokens >= 1e6 else "%dk" % (tokens // 1000)) + " tokens"
         dr.text((lx + label_w, yy), t, font=F_CELL, fill=TEXT)
 
 
