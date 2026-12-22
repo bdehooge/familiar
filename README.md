@@ -17,8 +17,10 @@ Windows only for now (layered Win32 window). macOS/Linux is on the roadmap below
 git clone https://github.com/bdehooge/familiar; cd familiar
 pip install -e .
 python -m familiar.install      # adds hooks to ~/.claude/settings.json (backs it up first)
-pythonw -m familiar             # start it (uses personas/orion until you set your own)
+pythonw -m familiar --persona personas/orion9     # start it with the bundled Orion
 ```
+
+Name a persona the first time: starting without one currently fails. To make it permanent, set `"persona"` in the [config](#config-familiarconfigjson).
 
 `python -m familiar.install --remove` removes only Familiar's hooks.
 
@@ -32,7 +34,7 @@ pythonw -m familiar             # start it (uses personas/orion until you set yo
 | wait | Claude Code needs your input or permission |
 | happy | a task just finished, or you booped it |
 | alert | a plugin raised a real problem, or the GPU is hot |
-| sad | your Claude 5-hour window is 95%+ used |
+| sad | your Claude 5-hour window is 95%+ used (on every tracked account) |
 | gpu | the GPU is busy (games, renders, local models) |
 | sleep | you've been away 10 minutes (2 after 11 PM) |
 
@@ -52,13 +54,13 @@ A persona is a folder: `persona.json` + `frames/<mood>_<n>.png`. Frame 0 is the 
 4. Check `frames/_strips.png` (every animation) and `frames/_onion.png` (all frames averaged: sharp body = stable, blur = jitter). Regenerate a bad mood with `--only <mood>` after deleting `gen/<mood>.png`.
 5. Point Familiar at it: `"persona": "C:/path/to/personas/<you>"` in `~/.familiar/config.json`.
 
-Tips: image models drift, so expect to rerun one or two moods. Some return a different grid (a 2×3 or a repeated cell); `tools/frames.py anim <sheet> <mood> --grid 2x3` handles other grids.
+Tips: image models drift, so expect to rerun one or two moods. Some return a different grid (a 2×3 or a repeated cell); `tools/frames.py anim <sheet> <mood> --out personas/<you>/frames --grid 2x3` handles other grids.
 
 ## Config (`~/.familiar/config.json`)
 
 ```json
 {
-  "persona": "C:/Users/you/familiar/personas/orion",
+  "persona": "C:/Users/you/familiar/personas/orion9",
   "stats": true,
   "hardware": "auto",
   "size": 1.5,
@@ -74,7 +76,7 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 
 **Size:** right-click > Size, or hold Ctrl and scroll the mouse wheel over your pet (50% to 300%).
 
-**Several Claude accounts:** each entry in `claude_accounts` gets its own usage row. `dir` is a Claude Code config folder; sign in to a second one with `$env:CLAUDE_CONFIG_DIR="$HOME\.claude-work"; claude auth login`. Leave the setting out to track just your normal login. Logins expire after about 8 hours unless Claude Code runs; `"renew": true` lets Familiar run Claude Code to renew an expired one, which may send a one-word Haiku prompt on that plan (never an API key). Without it, the last known numbers stay up, greyed out.
+**Several Claude accounts:** each entry in `claude_accounts` gets its own usage row. `dir` is a Claude Code config folder; sign in to a second one with `$env:CLAUDE_CONFIG_DIR="$HOME\.claude-work"; claude auth login`. Leave the setting out to track just your normal login. Logins expire after about 8 hours unless Claude Code runs; `"renew": true` lets Familiar run Claude Code to renew an expired one, which may send a one-word Haiku prompt on that plan. Familiar removes Anthropic API keys from the environment first, but Claude Code still uses its own settings, so leave this off if those point to an API key or another provider. Without renewal, the last known numbers stay up, greyed out.
 
 ## Data sources
 
@@ -83,22 +85,39 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 | CPU / RAM load, RAM free | `psutil` |
 | GPU load, temp, power | `nvidia-smi` (NVIDIA), else MSI Afterburner (any GPU) |
 | CPU temp and power | [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) running (works with any brand of GPU; read from its hardware-monitor shared memory, no admin needed), or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) with Options > Remote Web Server on (port 8085). Windows exposes neither without admin rights |
-
-The CPU / GPU / RAM table is optional. By default (`"hardware": "auto"`) it appears once Afterburner or LibreHardwareMonitor is found; right-click > Hardware table pins it on or off. The Claude / Codex rows always show with the footer.
 | Claude 5h / week | the plan-usage endpoint behind Claude Code's `/usage`, read with the OAuth token Claude Code already stores locally. Read-only, polled every 5 min. This endpoint is not a documented public API and may change |
 | Codex window % | the rate-limit endpoint behind the Codex CLI's `/status`, read with the token the Codex CLI stores in `~/.codex/auth.json`. Row is hidden when Codex isn't signed in. Also undocumented |
 | Tokens today | summed from your local Claude Code transcripts (the `projects` folder of each tracked account) |
 
-Nothing leaves your machine except those usage requests (Anthropic, and OpenAI if Codex is signed in) (and image requests to the provider you pick when generating art).
+The CPU / GPU / RAM table is optional. By default (`"hardware": "auto"`) it appears once Afterburner or LibreHardwareMonitor is found; right-click > Hardware table pins it on or off. The Claude / Codex rows always show with the footer.
+
+Nothing leaves your machine except those usage requests (Anthropic, and OpenAI if Codex is signed in), the optional login renewal (`"renew": true`), and image requests to the provider you pick when generating art.
 
 ## Roadmap
 
-- Cross-platform window (Tauri or Qt) so macOS and Linux work
-- AMD / Intel GPU stats
-- A tiny OpenClaw bridge plugin, so OpenClaw sessions drive the same moods
-- Persona gallery
+From a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus 5.6, GPT-6.3 Astra, Gemini 4 Neon), which has the details behind each item.
+
+**First: reliability**
+- First start works without setup, and startup errors are shown on screen
+- Hooks that never hold up Claude Code, installed for every tracked account
+- `config.json` and Claude Code's settings are never lost to a typo or a failed write
+- Correct live state after approvals, Esc and errors; waiting sessions come first
+- Alerts that are never missed or falsely cleared
+- No drawing while hidden, correct size on high-DPI screens
+
+**Next: features**
+- Tray icon (show, hide, reset position, quit), start with Windows, persona picker
+- Session list with a waiting count
 - Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
-- Hookless fallback that reads Claude Code's terminal title (spinner while working, `✳` when idle)
+- `python -m familiar.doctor` to check an install
+- Optional sound or notification when Claude is waiting or done, and usage warnings
+- A tiny OpenClaw bridge plugin, so OpenClaw sessions drive the same moods
+
+**Later**
+- AMD / Intel GPU stats without Afterburner
+- Cross-platform window (Tauri or Qt) so macOS and Linux work
+- Persona gallery, once packs can be checked automatically
+- Hookless fallback that reads Claude Code's terminal title
 
 ## Layout
 
@@ -111,7 +130,9 @@ familiar/install.py    adds/removes the hooks
 familiar/plugins/      optional watchers
 tools/generate.py      art generation (gemini | openai | manual)
 tools/frames.py        key, cut, scale and align sheets into frames; previews
-personas/orion/        example persona
+personas/orion9/       bundled persona, all 9 moods
+personas/orion/        older 6-mood set
+docs/                  demo and review notes
 ```
 
 ## Tip jar
