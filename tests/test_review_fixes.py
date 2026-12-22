@@ -21,6 +21,13 @@ def test_default_persona_is_complete():
     assert all(len(p.frames(m)) > 1 for m in MOODS)
 
 
+@pytest.mark.parametrize("name", ["orion9", "ducky"])
+def test_included_personas_have_every_mood(name):
+    p = Persona(os.path.join(ROOT, "personas", name))
+    for m in MOODS:
+        assert len(p.frames(m)) > 1 and all(Image.open(f).mode in ("RGBA", "P") for f in p.frames(m)), m
+
+
 def test_config_reads_bom_and_reports_mistakes(tmp_path):
     p = tmp_path / "c.json"
     assert files.read_json(str(p)) == {}

@@ -18,10 +18,12 @@ test = ["pytest>=8", "scipy>=1.11"]
 familiar = "familiar.app:main"
 
 [tool.setuptools]
-packages = ["familiar", "familiar.plugins", "familiar.personas.orion9"]
+packages = ["familiar", "familiar.plugins", "familiar.personas.orion9", "familiar.personas.ducky"]
 
 [tool.setuptools.package-dir]
 "familiar.personas.orion9" = "personas/orion9"
+"familiar.personas.ducky" = "personas/ducky"
 
 [tool.setuptools.package-data]
 "familiar.personas.orion9" = ["persona.json", "frames/*_[0-9].png"]
+"familiar.personas.ducky" = ["persona.json", "frames/*_[0-9].png"]

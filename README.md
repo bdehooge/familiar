@@ -36,6 +36,13 @@ The installer covers your normal Claude Code folder and every account in Familia
 | gpu | the GPU is busy (games, renders, local models) |
 | sleep | you've been away 10 minutes (2 after 11 PM) |
 
+## Included personas
+
+Both are free and live in `personas/`. To switch, point `"persona"` in the [config](#config-familiarconfigjson) at the folder and restart Familiar.
+
+- **Orion** (`personas/orion9`): a white spirit fox with circuit markings. The default.
+- **Ducky** (`personas/ducky`): a rubber duck in tiny glasses and a teal bow tie, for rubber duck debugging.
+
 ## Make your own persona
 
 A persona is a folder: `persona.json` + `frames/<mood>_<n>.png`. Frame 0 is the base pose, 1–9 loop.
@@ -125,7 +132,8 @@ familiar/files.py      safe reading and writing of JSON files
 familiar/plugins/      optional watchers
 tools/generate.py      art generation (gemini | openai | manual)
 tools/frames.py        key, cut, scale and align sheets into frames; previews
-personas/orion9/       bundled persona, all 9 moods
+personas/orion9/       Orion, the default persona, all 9 moods
+personas/ducky/        Ducky, a rubber duck for rubber duck debugging, all 9 moods
 personas/orion/        older 6-mood set
 docs/                  demo and review notes
 ```

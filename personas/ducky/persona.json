@@ -1,0 +1,98 @@
+{
+  "id": "ducky",
+  "version": "1.0.0",
+  "author": "bdehooge",
+  "license": "Free; bundled with Familiar under the repository license (see LICENSE)",
+  "name": "Ducky",
+  "description": "Ducky, a chibi bright-yellow rubber duck with a small orange beak, big round black eyes with white shines, tiny round glasses and a little teal bow tie, drawn in flat 2D cel-shading with bold dark outlines",
+  "scale": 0.8687,
+  "greeting": "Ducky reporting for rubber duck debugging. Explain it to me.",
+  "working_phrases": {
+    "think": [
+      "Listening intently",
+      "Pondering the pond",
+      "Quack-ulating",
+      "Bobbing on it",
+      "Squinting through the glasses"
+    ],
+    "read": [
+      "Reading every line",
+      "Paddling through the docs",
+      "Following the stack trace",
+      "Skimming the surface"
+    ],
+    "shell": [
+      "Diving in",
+      "Running it upstream",
+      "Splashing commands"
+    ],
+    "edit": [
+      "Smoothing the feathers",
+      "Patching the leak",
+      "Waddling through the diff",
+      "Preening the code"
+    ],
+    "web": [
+      "Flying south for docs",
+      "Scouting the pond",
+      "Fetching breadcrumbs"
+    ],
+    "agent": [
+      "Calling the flock",
+      "Rallying the ducklings"
+    ]
+  },
+  "done_phrases": [
+    "Done. Squeak squeak.",
+    "All ducks in a row.",
+    "Fixed it by listening. As usual."
+  ],
+  "boops": [
+    "Squeak!",
+    "You squeezed me. I have feelings. Squeaky ones.",
+    "Boop logged.",
+    "Quack. Carry on.",
+    "I float, therefore I am."
+  ],
+  "quips": [
+    "Have you tried explaining it to me slowly?",
+    "It's always the off-by-one.",
+    "I don't judge your variable names. Out loud.",
+    "Hydrate. Ducks insist.",
+    "Read the error message. The whole thing.",
+    "The bug is in the last place you look. Look there first.",
+    "Commit early, commit often, quack always."
+  ],
+  "late_night": [
+    "Even ducks sleep. Allegedly.",
+    "Bugs found after midnight are 40% imaginary.",
+    "Close the laptop. The pond will still be here."
+  ],
+  "frame_sec": {
+    "idle": 0.3,
+    "sleep": 0.5,
+    "happy": 0.11,
+    "alert": 0.13,
+    "think": 0.2,
+    "gpu": 0.45,
+    "work": 0.12,
+    "wait": 0.25,
+    "sad": 0.35
+  },
+  "poses": {
+    "think": "thinking, one wing tip on the beak, a small floating question mark beside him",
+    "gpu": "napping on top of a small black graphics card with blue lights, like a duck on a pond",
+    "work": "sitting and typing on a tiny glowing laptop with both wings, focused",
+    "wait": "sitting upright looking at the viewer expectantly with one wing raised in a little wave",
+    "sad": "sad, head drooping, small frown, glasses slipping down the beak",
+    "alert": "startled with a red exclamation mark above, feathers puffed",
+    "happy": "cheering with both wings up, eyes closed happily",
+    "sleep": "asleep floating, eyes closed, tiny Zzz bubbles"
+  },
+  "motions": {
+    "idle": "gentle bobbing up and down as if floating, one blink, the bow tie wiggles",
+    "think": "the question mark bobs, his eyes glance up and to the side, head tilts",
+    "sad": "a slow sigh, head droops lower then lifts slightly, glasses slide"
+  },
+  "homepage": "https://github.com/bdehooge/familiar"
+}
