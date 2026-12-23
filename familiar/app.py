@@ -103,9 +103,9 @@ def load_sprites(persona):
 class Poller(threading.Thread):
     daemon = True
 
-    def __init__(self, plugins, accounts, codex=True):
+    def __init__(self, plugins, accounts, codex=True, openclaw=True):
         super().__init__()
-        self.codex = codex
+        self.codex, self.openclaw = codex, openclaw
         self.plugins, self.accounts, self.lock = plugins, accounts, threading.Lock()
         self.data = {"system": None, "claude": [{"label": a["label"]} for a in accounts], "codex": None, "tokens": None, "err": None, "alerts": None}      # alerts: None until the first poll
         self.last_alerts, self.plugin_err = {}, {}
@@ -232,7 +232,8 @@ class Poller(threading.Thread):
             if now >= next_tokens:
                 next_tokens = now + 60
                 try:
-                    d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR], codex=self.codex)
+                    d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR], codex=self.codex,
+                                                       openclaw=self.openclaw)
                 except Exception:
                     pass
             d["alerts"] = self.poll_alerts()
@@ -261,7 +262,7 @@ class Familiar:
         self.cc = {"working": False, "kind": "think", "since": 0.0, "next_say": 0.0}
         self.next_quip = time.time() + random.uniform(20 * 60, 40 * 60)
         self.next_late = 0.0
-        self.poller = Poller(load_plugins(cfg), self.accounts, cfg.get("codex", True) is not False)
+        self.poller = Poller(load_plugins(cfg), self.accounts, cfg.get("codex", True) is not False, cfg.get("openclaw", True) is not False)
         self.poller.start()
 
     def load(self, f):

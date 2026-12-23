@@ -2,10 +2,10 @@
 
 - system():        CPU / GPU / RAM load, temperature and power for the footer table
 - claude_usage():  Claude plan 5-hour and weekly utilization (same endpoint Claude Code's /usage shows)
-- tokens_today():  Claude Code and Codex tokens today, summed from local transcripts
+- tokens_today():  Claude Code, Codex and OpenClaw tokens today, summed from local transcripts
 - claude_code():   what Claude Code is doing right now (written by familiar.hook)
 """
-import datetime, glob, json, os, shutil, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
+import datetime, glob, json, os, pathlib, shutil, sqlite3, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
 
 HOME = os.path.expanduser("~")
 CC_SESSIONS = os.path.join(HOME, ".familiar", "sessions")
@@ -313,8 +313,8 @@ _tok = {"key": None, "pos": {}, "seen": {}}
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
-def tokens_today(folders=None, codex=True):
-    """Keep either total visible if the other source fails."""
+def tokens_today(folders=None, codex=True, openclaw=True):
+    """Keep the other totals visible if one source fails."""
     try:
         total = _claude_tokens((CLAUDE_DIR,) if folders is None else folders)
     except Exception:
@@ -322,6 +322,11 @@ def tokens_today(folders=None, codex=True):
     if codex:
         try:
             total += _codex_tokens()
+        except Exception:
+            pass
+    if openclaw:
+        try:
+            total += _openclaw_tokens()
         except Exception:
             pass
     return total
@@ -428,6 +433,56 @@ def _count_codex(line, today, prev, seen):
         return total      # yesterday's last total can repeat today
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return prev
+
+
+_oc_tok = {"key": None, "pos": {}, "seen": {}}
+OC_CHUNK = 2000
+
+
+def _openclaw_tokens():
+    """OpenClaw's own model calls today, from its session databases (opened read-only). Calls it made through another
+    CLI (api "cli") are skipped, since Claude Code logs those itself. The format is undocumented and may change."""
+    root = os.environ.get("OPENCLAW_STATE_DIR") or os.path.join(HOME, ".openclaw")
+    today = datetime.date.today()
+    if _oc_tok["key"] != (today, root):
+        _oc_tok.update(key=(today, root), pos={}, seen={})
+    pos, seen = _oc_tok["pos"], _oc_tok["seen"]
+    start = datetime.datetime.combine(today, datetime.time()).timestamp() * 1000
+    for fn in glob.glob(os.path.join(glob.escape(root), "agents", "*", "agent", "openclaw-agent.sqlite")):
+        db = None
+        try:
+            db = sqlite3.connect(pathlib.Path(fn).as_uri() + "?mode=ro", uri=True, timeout=1)
+            newest = db.execute("SELECT max(rowid) FROM transcript_events").fetchone()[0] or 0
+            done, hi = pos.get(fn, 0), newest
+            if hi < done:
+                done = 0      # the newest rows were deleted, so their numbers can be used again
+            while hi > done:      # newest first, so the first read can stop at yesterday
+                lo = max(done, hi - OC_CHUNK)
+                rows = db.execute("SELECT created_at, message_role, event_json FROM transcript_events WHERE rowid > ? AND rowid <= ?",
+                                  (lo, hi)).fetchall()
+                for _, role, text in rows:
+                    if role == "assistant" and text:
+                        _count_openclaw(text, start, seen)
+                if rows and max(r[0] for r in rows) < start:
+                    break
+                hi = lo
+            pos[fn] = newest
+        except sqlite3.Error:
+            continue
+        finally:
+            if db:
+                db.close()
+    return sum(seen.values())
+
+
+def _count_openclaw(text, start, seen):
+    try:
+        m = json.loads(text)["message"]
+        if m["timestamp"] >= start and m.get("api") != "cli":
+            k = m.get("responseId") or (m["timestamp"], m.get("model"))      # copied transcripts repeat a response
+            seen[k] = max(int(m["usage"].get("totalTokens") or 0), seen.get(k, 0))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
 
 
 def claude_code(tool_kinds):

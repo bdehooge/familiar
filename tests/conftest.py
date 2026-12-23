@@ -10,7 +10,7 @@ def temporary_home(tmp_path, monkeypatch):
     from familiar import install, sources
     for key in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(key, str(tmp_path))
-    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCLAW_STATE_DIR"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(install, "HOME", str(tmp_path))
     monkeypatch.setattr(install, "CONFIG", str(tmp_path / ".familiar" / "config.json"))
