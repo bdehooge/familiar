@@ -62,19 +62,22 @@ class Pet:
 
     def load(self, f):
         im = Image.open(f).convert("RGBA")
-        k = self.p.scale
+        k = self.p.scale * PET_K
         return im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
 
     def frame(self, mood, t):
         fr = self.sprites[mood]
         sec = self.p.frame_sec.get(mood, 0.25)
+        order = self.p.frame_order.get(mood)
+        if order and len(fr) > 1:
+            i = order[int(t / sec) % len(order)]
+            return fr[i if i < len(fr) else 0]
         if len(fr) == 1 or t < sec:
             return fr[0]
         return fr[1 + int((t - sec) / sec) % (len(fr) - 1)]
 
     def window(self, mood, t, bubble, st):
-        img = render.compose(self.frame(mood, t), 0, bubble, st, CH)
-        return img.resize((int(img.width * PET_K), int(img.height * PET_K)), Image.LANCZOS)
+        return render.compose(self.frame(mood, t), 0, bubble, st, CH, PET_K)
 
 
 def backdrop():
@@ -156,7 +159,7 @@ def main():
     ap.add_argument("persona")
     ap.add_argument("--out", required=True)
     ap.add_argument("--gif")
-    ap.add_argument("--mood-sec", type=float, default=2.6)
+    ap.add_argument("--mood-sec", type=float, default=4.0)
     a = ap.parse_args()
     ff = shutil.which("ffmpeg")
     if not ff:
