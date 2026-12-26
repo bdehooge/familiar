@@ -556,8 +556,8 @@ def claude_code(tool_kinds=activity.TOOL_KINDS):
         except (ValueError, AttributeError, TypeError, OverflowError, RecursionError):
             continue
         if 0 < stopped <= now:
-            flash = now - stopped < 1.6 and activity.tool_kind(s.get("last_tool"), tool_kinds) in activity.WORK_KINDS
+            flash = now - stopped < 2.2 and activity.tool_kind(s.get("last_tool"), tool_kinds) in activity.WORK_KINDS
             states.append({"stopped": stopped, "flash": flash})
-        if s.get("state") in ("working", "waiting") and 0 <= now - ts < CC_STALE:
+        if s.get("state") in ("working", "waiting") and -0.1 <= now - ts < CC_STALE:
             states.append({"kind": activity.tool_kind(s.get("tool"), tool_kinds), "at": ts, "waiting": s["state"] == "waiting"})
     return activity.merge(*states)

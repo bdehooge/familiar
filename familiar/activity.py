@@ -2,13 +2,13 @@
 
 TOOL_KINDS = [
     ("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_image", "read_file", "view_file", "list_dir",
-              "sessions_history", "sessions_search")),
+              "grep_search", "find_by_name", "sessions_history", "sessions_search")),
     ("shell", ("Bash", "PowerShell", "exec", "process", "terminal", "shell", "shell_command", "exec_command",
-               "gateway_exec", "write_stdin", "run_command", "run_shell_command", "execute_command", "send_command_input")),
+               "gateway_exec", "run_terminal_cmd", "write_stdin", "run_command", "run_shell_command", "execute_command", "send_command_input")),
     ("edit", ("Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit_file", "write_file", "write_to_file",
-              "apply_diff", "multi_edit", "str_replace", "replace", "replace_string_in_file",
+              "create_file", "patch", "apply_diff", "multi_edit", "str_replace", "replace", "replace_string_in_file",
               "replace_file_content", "multi_replace_file_content", "gateway_edit", "gateway_write", "gateway_apply_patch")),
-    ("web", ("WebFetch", "WebSearch", "web_fetch", "web_search", "browser")),
+    ("web", ("search_web", "read_url_content", "WebFetch", "WebSearch", "web_fetch", "web_search", "browser")),
     ("agent", ("Agent", "Task", "sessions_spawn", "sessions_send", "subagents", "Workflow")),
     ("memory", ("memory_search", "memory_get")),
     ("media", ("image_generate", "music_generate", "video_generate")),
@@ -19,7 +19,7 @@ WORK_KINDS = ("shell", "edit")
 def tool_kind(name, kinds=TOOL_KINDS):
     """Match the whole tool name after a namespace such as mcp__server__ or functions."""
     if isinstance(name, str):
-        base = name.rsplit("__", 1)[-1].rsplit(".", 1)[-1].lower()
+        base = name.rsplit("__", 1)[-1].rsplit(".", 1)[-1].rsplit(":", 1)[-1].lower()
         for kind, aliases in kinds:
             if any(base == alias.lower() for alias in aliases):
                 return kind
@@ -44,7 +44,7 @@ WRITERS = """
         SELECT session_key FROM session_nodes
         WHERE (session_key = 'agent:main:main' OR session_key GLOB 'agent:main:subagent:?*')
           AND session_key || ':' NOT LIKE '%:cron:%'
-          AND updated_at <= ?
+          AND updated_at BETWEEN ? AND ?
         ORDER BY session_key = 'agent:main:main' DESC, updated_at DESC LIMIT 32
     )
     SELECT current_session_id, updated_at FROM session_nodes
@@ -52,7 +52,11 @@ WRITERS = """
       AND length(current_session_id) BETWEEN 1 AND 256
       AND CASE WHEN length(CAST(entry_json AS BLOB)) <= 65536 AND json_valid(entry_json)
                THEN json_type(entry_json, '$.activeWriterRunId') = 'text'
-                    AND trim(json_extract(entry_json, '$.activeWriterRunId')) != '' END
+                    AND trim(json_extract(entry_json, '$.activeWriterRunId')) != ''
+                    AND coalesce(json_extract(entry_json, '$.status'), '') NOT IN ('done','failed','killed','timeout','interrupted')
+                    AND json_extract(entry_json, '$.archivedAt') IS NULL
+                    AND json_extract(entry_json, '$.endedAt') IS NULL
+                    AND json_extract(entry_json, '$.activeWriterRunId') != coalesce(json_extract(entry_json, '$.lastRunId'), '') END
 """
 
 # Select the newest sequence before checking its age, role or compression. Only the
@@ -66,7 +70,7 @@ LATEST = """
     SELECT created_at, CASE WHEN created_at >= ? AND json_valid(body)
         AND json_extract(body, '$.message.stopReason') = 'toolUse' THEN (
             SELECT json_extract(part.value, '$.name') FROM json_each(body, '$.message.content') AS part
-            WHERE part.type = 'object' AND json_extract(part.value, '$.type') = 'toolCall'
+            WHERE part.type = 'object' AND json_extract(part.value, '$.type') IN ('toolCall','toolUse','functionCall')
               AND json_type(part.value, '$.name') = 'text' AND length(json_extract(part.value, '$.name')) <= 256
             LIMIT 1
         ) END
@@ -80,8 +84,8 @@ def openclaw(db, now):
     db.execute("BEGIN")      # consistent snapshot of writers and events
     ms = int(now * 1000)
     live = []
-    for sid, updated in db.execute(WRITERS, (ms,)):
-        latest = db.execute(LATEST, (sid, ms - TOOL_MS, ms - WRITER_MS, ms)).fetchone()
+    for sid, updated in db.execute(WRITERS, (ms - 3600000, ms + 100)):
+        latest = db.execute(LATEST, (sid, ms - TOOL_MS, ms - WRITER_MS, ms + 100)).fetchone()
         at, name = latest or (updated, None)
         seen = max(at, updated)
         if ms - seen <= WRITER_MS:

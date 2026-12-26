@@ -219,7 +219,10 @@ class Poller(threading.Thread):
         if self.openclaw:
             readers.extend((sources.openclaw_activity, sources.subagent_activity))
         for read in readers:
-            state = read()
+            try:
+                state = read()
+            except Exception:
+                continue  # one broken data source must not stop the other activity readers
             if state is not None:
                 self.last_activity[read] = (now, state)
         # Briefly bridge a sharing violation or a locked DB, independently for each source.
@@ -426,9 +429,13 @@ class Familiar:
         self.prev["alert"] = key
         alarming = any(a.get("alarm") for a in al)
 
-        previous_stop = self.sessions["stopped"]
+        previous_stop = self.cc.get("last_stop", 0)
         self.sessions = d.get("activity") or self.sessions
         kind, cc = self.sessions["kind"], self.cc
+        cc["last_stop"] = max(previous_stop, self.sessions["stopped"])
+        flash = (not kind and not cc.get("saw_work") and self.sessions.get("flash")
+                 and self.sessions["stopped"] > previous_stop and 0 <= now - self.sessions["stopped"] < 3)
+        cc["saw_work"] = bool(kind and (kind in WORK_KINDS or cc.get("saw_work")))
         if kind:
             if not cc["working"]:
                 if cc.pop("done", None) == self.bubble:
@@ -461,7 +468,7 @@ class Familiar:
             mood = "wait"
         elif kind:
             mood = "work" if kind in WORK_KINDS else "think"
-        elif self.sessions.get("flash"):
+        elif flash:
             mood = "work"
         elif five >= SAD_PCT:
             mood = "sad"

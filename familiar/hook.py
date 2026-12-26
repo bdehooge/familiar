@@ -45,6 +45,9 @@ def state_for(ev, h):
 def step(prev, ev, h, ts):
     """The session's next state, or None when this event should not change it."""
     if ts < prev.get("ts", 0):
+        if (ev in TOOL_EVENTS and prev.get("event") in ("Stop", "SessionEnd") and not prev.get("last_tool")
+                and 0 <= prev.get("stopped", 0) - ts < 1500 and identifier(h.get("tool_name"))):
+            return dict(prev, last_tool=identifier(h["tool_name"]))
         return None      # tool hooks run in the background, so an older event can finish after a newer one
     if ev in TOOL_EVENTS:
         if h.get("agent_id") and prev.get("state") == "idle":
@@ -54,8 +57,8 @@ def step(prev, ev, h, ts):
             return None      # another tool, while a question is still open
     state = state_for(ev, h)
     tool = ""
-    if ev == "PreToolUse":
-        tool = identifier(h.get("tool_name"))
+    if ev in TOOL_EVENTS and state == "working":
+        tool = identifier(h.get("tool_name")) or identifier(prev.get("tool"))
     elif state == "working" and ev != "UserPromptSubmit" and prev.get("state") == "working":
         tool = identifier(prev.get("tool"))
     new = {"state": state, "tool": tool, "event": ev, "ts": ts,
@@ -116,6 +119,8 @@ def record(h, ev, ts, prefix=""):
         try:
             with open(path, "rb") as f:
                 prev = json.loads(f.read(8192))
+                if not isinstance(prev, dict):
+                    prev = {}
         except (OSError, ValueError):
             prev = {}
         new = step(prev, ev, h, ts)

@@ -198,3 +198,24 @@ def test_writerless_child(claw):
         assert sources.subagent_activity()["kind"] == "think"
         db.execute("UPDATE subagent_runs SET payload_json=replace(payload_json,'running','terminal')")
         assert not sources.subagent_activity()["kind"]
+
+
+def test_terminal_writer_and_old_subagents(claw):
+    claw.execute("BEGIN")
+    claw.executemany("INSERT INTO session_nodes VALUES(?, 'old', '{}', 0)",
+                     ((SUB + str(i),) for i in range(5000)))
+    claw.commit()
+    node(claw)
+    event(claw, 1, "default_api:run_command")
+    assert sources.openclaw_activity()["kind"] == "shell"
+    claw.execute("UPDATE session_nodes SET entry_json=? WHERE session_key=?",
+                 (json.dumps(dict(activeWriterRunId="run", lastRunId="run", status="done", endedAt=123)), MAIN))
+    assert not sources.openclaw_activity()["kind"]
+
+
+def test_late_claude_hook_keeps_hint_without_waking():
+    from familiar import hook
+    assert hook.step({}, "PostToolUse", {"tool_name": "Bash"}, 10)["tool"] == "Bash"
+    stopped = hook.step({}, "Stop", {}, 1000)
+    late = hook.step(stopped, "PostToolUse", {"tool_name": "Edit"}, 950)
+    assert late["last_tool"] == "Edit" and late["state"] == "idle"
