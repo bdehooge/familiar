@@ -7,8 +7,8 @@ import ctypes, ctypes.wintypes as W, datetime, json, math, os, random, sys, thre
 import numpy as np
 from PIL import Image
 
-from . import files, render, sources
-from .activity import TOOL_KINDS, WORK_KINDS, merge
+from . import files, hook, render, sources
+from .activity import ACTIONS, TOOL_KINDS, WORK_KINDS, merge
 from .persona import MOODS, Persona, find_personas
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
@@ -100,7 +100,7 @@ class Poller(threading.Thread):
         super().__init__()
         self.codex, self.openclaw = codex, openclaw
         self.plugins, self.accounts, self.lock = plugins, accounts, threading.Lock()
-        self.data = {"system": None, "claude": [{"label": a["label"]} for a in accounts], "codex": None, "tokens": None, "err": None, "alerts": None}      # alerts: None until the first poll
+        self.data = {"system": None, "claude": [{"label": a["label"]} for a in accounts], "codex": None, "antigravity": None, "tokens": None, "err": None, "alerts": None}      # alerts: None until the first poll
         self.last_alerts, self.plugin_err = {}, {}
         self.last_activity = {}
         self.saved = self.load_saved()
@@ -246,6 +246,7 @@ class Poller(threading.Thread):
             now = time.time()
             if now >= next_tokens:
                 next_tokens = now + 60
+                d["antigravity"] = sources.antigravity_cap() if self.openclaw else None
                 try:
                     d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR], codex=self.codex,
                                                        openclaw=self.openclaw)
@@ -257,10 +258,14 @@ class Poller(threading.Thread):
 
 
 class Familiar:
+    agents, account_ids = {}, []
+
     def __init__(self, persona, cfg):
         self.p, self.cfg = persona, cfg
         self.sprites, self.scaled = load_sprites(persona), {}      # frame files per mood; frames scaled on first use
         self.drag, self.accounts = None, sources.claude_accounts(cfg)
+        self.agents = sources.known_agents(cfg, self.accounts)      # once: it resolves folder paths
+        self.account_ids = [hook.account_id(a["dir"]) for a in self.accounts]
         self.show_stats = cfg.get("stats", True)
         # Hardware table: "auto" (default) shows it once a CPU sensor source (Afterburner / LibreHardwareMonitor)
         # is found; true/false pins it. The usage rows below it always show with the footer.
@@ -432,6 +437,7 @@ class Familiar:
         previous_stop = self.cc.get("last_stop", 0)
         self.sessions = d.get("activity") or self.sessions
         kind, cc = self.sessions["kind"], self.cc
+        who = sources.agent(self.sessions.get("who"), self.agents)[1]
         cc["last_stop"] = max(previous_stop, self.sessions["stopped"])
         flash = (not kind and not cc.get("saw_work") and self.sessions.get("flash")
                  and self.sessions["stopped"] > previous_stop and 0 <= now - self.sessions["stopped"] < 3)
@@ -441,12 +447,15 @@ class Familiar:
                 if cc.pop("done", None) == self.bubble:
                     self.bubble_until = 0
                 cc.update(working=True, since=now, next_say=0, done_until=0)
-            if kind != cc["kind"] or now > cc["next_say"]:
+            # Two busy agents take turns being the latest, so a change of name alone waits a few seconds.
+            if kind != cc["kind"] or now > cc["next_say"] or (who != cc.get("who") and now > cc.get("said", 0) + 4):
                 if now > self.bubble_until or self.bubble.endswith("…"):
                     n = self.sessions["waiting"]
-                    self.say(("%d sessions are waiting on you" % n if n > 1 else
-                              random.choice(self.p.phrases.get(kind) or self.p.phrases["think"])) + "…", 9)
-                    cc["next_say"] = now + random.uniform(14, 22)
+                    phrase = random.choice(self.p.phrases.get(kind) or self.p.phrases["think"])
+                    if who:
+                        phrase = "%s is %s. %s" % (who, ACTIONS.get(kind, "working"), phrase)
+                    self.say(("%d sessions are waiting on you" % n if n > 1 else phrase) + "…", 9)
+                    cc.update(next_say=now + random.uniform(14, 22), who=who, said=now)
                 cc["kind"] = kind
         elif cc["working"]:
             cc["working"] = False
@@ -551,8 +560,10 @@ class Familiar:
         if not self.show_stats:
             return None
         d = self.poller.data
-        return {"system": d.get("system"), "claude": d.get("claude"), "codex": d.get("codex"), "tokens": d.get("tokens"),
-                "err": d.get("err"), "hardware": self.hardware_on()}
+        rows = {sources.agent(w, self.agents)[0] for w in self.sessions.get("active") or ()} - {None}
+        return {"system": d.get("system"), "claude": [dict(c, id=i) for c, i in zip(d.get("claude") or [], self.account_ids)],
+                "codex": d.get("codex"), "antigravity": d.get("antigravity"), "tokens": d.get("tokens"), "err": d.get("err"),
+                "hardware": self.hardware_on(), "active": sorted(rows)}
 
     def hardware_on(self):
         if self.hardware == "auto":

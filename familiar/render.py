@@ -2,6 +2,8 @@
 import datetime, functools
 from PIL import Image, ImageDraw, ImageFont
 
+from .activity import claude_name
+
 CW = 330
 BG, EDGE = (10, 16, 30, 222), (60, 150, 210, 200)
 COOL, WARM, HOT, DIM, TEXT = (120, 220, 255, 255), (255, 196, 90, 255), (255, 110, 110, 255), (140, 165, 190, 255), (220, 236, 250, 255)
@@ -94,7 +96,7 @@ def wrap(dr, text, width, fnt):
     return lines
 
 
-HW_H, USAGE_H, ROW_H = 64, 60, 15
+HW_H, USAGE_H, ROW_H, NAME_W = 64, 75, 15, 100
 
 
 def claude_rows(claude):
@@ -107,12 +109,12 @@ def footer_h(hardware=True, accounts=1):
     return USAGE_H + ROW_H * (accounts - 1) + (HW_H if hardware else 0)
 
 
-def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=True):
+def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=True, antigravity=None, active=()):
     """Optional hardware table:   LOAD %  TEMP °C  POWER W
                        CPU      12      63       73
                        GPU      87      62      173
                        RAM      61  9.1G free  of 31G
-       then CLAUDE 5h/wk %, CODEX window % (when signed in) and tokens today."""
+       then one row per Claude account, Codex, Antigravity and tokens in the last 24 hours."""
     dr.rounded_rectangle([x0, y0, x0 + w, y0 + footer_h(hardware, len(claude_rows(claude))) - 2], radius=11, fill=BG, outline=EDGE, width=1)
     cpu, gpu, ram = (sysd or {}).get("cpu", {}), (sysd or {}).get("gpu", {}), (sysd or {}).get("ram", {})
     label_w, col_w = 72, (w - 20 - 72) / 3
@@ -123,7 +125,7 @@ def footer(dr, x0, y0, w, sysd, claude, tokens, err=None, codex=None, hardware=T
         dr.line([(lx, y - 2), (x0 + w - 10, y - 2)], fill=(40, 60, 85, 255), width=1)
     else:
         y = top - 2
-    usage(dr, lx, y, w, label_w, claude, codex, tokens, err)
+    usage(dr, lx, y, w, NAME_W, claude, codex, tokens, err, antigravity, active)
 
 
 def hardware_table(dr, x0, w, lx, top, label_w, col_w, cpu, gpu, ram):
@@ -149,12 +151,20 @@ def hardware_table(dr, x0, w, lx, top, label_w, col_w, cpu, gpu, ram):
             centered(i, y - 1, fmt % v if v is not None else "-", F_CELL, col)
 
 
-def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
+def usage(dr, lx, y, w, label_w, claude, codex, tokens, err, antigravity=None, active=()):
+    """Rows never move: a source with nothing to report shows a dash. A dot marks the rows in active."""
     half = (w - 20 - label_w) / 2
 
-    def usage_row(y, label, wins, stale=False):
-        """label, then up to two windows as 'NAME 38% · 2h 10m', colored by how full they are. No bars: % is enough."""
-        dr.text((lx, y + 1), label, font=F_HEAD, fill=DIM)
+    def row_name(y, label, row=None):
+        if row is not None and row in active:
+            dr.text((lx - 6, y), chr(8226), font=F_CELL, fill=COOL)
+        dr.text((lx, y + 1), label, font=F_HEAD, fill=TEXT if row in active else DIM)
+
+    def value(y, s, fnt=F_HEAD, fill=DIM):
+        dr.text((lx + label_w, y + (fnt == F_HEAD)), s, font=fnt, fill=fill)
+
+    def windows(y, wins, stale=False):
+        """Up to two windows as 'NAME 38% · 2h 10m', colored by how full they are. No bars: % is enough."""
         for i, (name, wd) in enumerate(wins[:2]):
             x = lx + label_w + half * i
             pct = round(wd.get("pct", 0))
@@ -168,25 +178,39 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err):
 
     yy = y + 2
     for c in claude_rows(claude):
-        label = c.get("label") or "CLAUDE"
+        label = claude_name(c.get("label") or "CLAUDE")
+        if label != "Claude" and dr.textlength(label, font=F_HEAD) > label_w - 4:
+            while label and dr.textlength(label + chr(8230), font=F_HEAD) > label_w - 4:
+                label = label[:-1]
+            label += chr(8230)
+        row_name(yy, label, c.get("id"))
         if c.get("five") or c.get("week"):
-            usage_row(yy, label, [(n, v) for n, v in (("5h", c.get("five")), ("wk", c.get("week"))) if v], c.get("stale"))
+            windows(yy, [(n, v) for n, v in (("5h", c.get("five")), ("wk", c.get("week"))) if v], c.get("stale"))
         else:
-            note = c.get("note") or ("usage unavailable" if err else "loading" + chr(8230))
-            dr.text((lx, yy + 1), label, font=F_HEAD, fill=DIM)
-            dr.text((lx + label_w, yy + 1), note, font=F_HEAD, fill=DIM)
+            value(yy, c.get("note") or ("usage unavailable" if err else "loading" + chr(8230)))
         yy += ROW_H
-    if codex and (codex.get("primary") or codex.get("secondary")):
-        usage_row(yy, "CODEX", [(v["name"], v) for v in (codex.get("primary"), codex.get("secondary")) if v], codex.get("stale"))
-        yy += 15
-    if tokens is not None:
-        dr.text((lx, yy + 1), "TODAY", font=F_HEAD, fill=DIM)
-        t = ("%.1fM" % (tokens / 1e6) if tokens >= 1e6 else "%dk" % (tokens // 1000)) + " tokens"
-        dr.text((lx + label_w, yy), t, font=F_CELL, fill=TEXT)
+    row_name(yy, "Codex", "codex")
+    wins = [(v["name"], v) for v in ((codex or {}).get("primary"), (codex or {}).get("secondary")) if v]
+    if wins:
+        windows(yy, wins, codex.get("stale"))
+    else:
+        value(yy, "-")
+    yy += ROW_H
+    row_name(yy, "Antigravity", "antigravity")
+    if antigravity:
+        value(yy, "%s cap · %s" % (antigravity["type"], until(antigravity["resets"])), fill=HOT)
+    else:
+        value(yy, "-")
+    yy += ROW_H
+    row_name(yy, "Tokens:")
+    if tokens is None:
+        value(yy, "-")
+    else:
+        value(yy, ("%.1fM" % (tokens / 1e6) if tokens >= 1e6 else "%dk" % (tokens // 1000)) + " last 24H", F_CELL, TEXT)
 
 
 def compose(sprite, bob, bubble, stats, ch, k=1.0):
-    """stats = None or dict(system, claude, codex, tokens, err, hardware). ch is the height at 100%;
+    """stats = None or dict(system, claude, codex, antigravity, tokens, err, hardware, active). ch is the height at 100%;
     k is the window scale, and the sprite must already be scaled by it."""
     img = Image.new("RGBA", (round(CW * k), round(ch * k)), (0, 0, 0, 0))
     dr = Canvas(img, k)
@@ -196,7 +220,7 @@ def compose(sprite, bob, bubble, stats, ch, k=1.0):
     img.alpha_composite(sprite, (sx, max(sy, 0)))
     if stats:
         footer(dr, 4, ch - fh - 2, CW - 8, stats.get("system"), stats.get("claude"), stats.get("tokens"), stats.get("err"),
-               stats.get("codex"), stats.get("hardware", True))
+               stats.get("codex"), stats.get("hardware", True), stats.get("antigravity"), stats.get("active") or ())
     if bubble:
         lines = wrap(dr, bubble, CW - 54, F_BUBBLE)
         lh = 19

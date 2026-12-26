@@ -14,6 +14,8 @@ TOOL_KINDS = [
     ("media", ("image_generate", "music_generate", "video_generate")),
 ]
 WORK_KINDS = ("shell", "edit")
+ACTIONS = {"think": "thinking", "read": "reading", "shell": "running a command", "edit": "editing", "web": "browsing",
+           "agent": "delegating", "memory": "checking memory", "media": "making media", "wait": "waiting on you"}
 
 
 def tool_kind(name, kinds=TOOL_KINDS):
@@ -26,12 +28,31 @@ def tool_kind(name, kinds=TOOL_KINDS):
     return "think"
 
 
+def claude_name(label):
+    return "Claude" if label.upper() == "CLAUDE" else "Claude (%s)" % label
+
+
+def identity(provider, profile=None):
+    """OpenClaw's "provider" or "provider@profile" in lower case. Only looked up, never shown."""
+    provider = provider.strip().lower() if isinstance(provider, str) else ""
+    profile = profile.strip().lower() if isinstance(profile, str) else ""
+    return provider + "@" + profile if provider and profile.startswith(provider + ":") else provider
+
+
+def model_identity(ref):
+    """Identity from an OpenClaw model reference: provider/model or provider/model@profile."""
+    provider, slash, model = ref.partition("/") if isinstance(ref, str) else ("", "", "")
+    return identity(provider, model.partition("@")[2]) if slash else ""
+
+
 def merge(*states):
     """Waiting wins, otherwise show the most recent live session. Times here are seconds."""
     waiting = sum(s.get("waiting", 0) for s in states)
-    latest = max((s for s in states if s.get("kind")), default={},
-                 key=lambda s: (s["at"], s["kind"] in WORK_KINDS))
+    live = [s for s in states if s.get("kind")]
+    latest = max(live, default={}, key=lambda s: (s["at"], s["kind"] in WORK_KINDS))
+    speaker = max((s for s in live if s.get("waiting")), default=latest, key=lambda s: s["at"])
     return {"kind": "wait" if waiting else latest.get("kind"), "at": latest.get("at", 0), "waiting": waiting,
+            "who": speaker.get("who"), "active": sorted({w for s in live for w in s.get("active") or [s.get("who")] if w}),
             "flash": any(s.get("flash") for s in states),
             "stopped": max((s.get("stopped", 0) for s in states), default=0)}
 
@@ -47,7 +68,12 @@ WRITERS = """
           AND updated_at BETWEEN ? AND ?
         ORDER BY session_key = 'agent:main:main' DESC, updated_at DESC LIMIT 32
     )
-    SELECT current_session_id, updated_at FROM session_nodes
+    SELECT current_session_id, updated_at,
+           substr(coalesce(CASE WHEN json_type(entry_json,'$.providerOverride')='text'
+               THEN nullif(trim(json_extract(entry_json,'$.providerOverride')),'') END,
+               CASE WHEN json_type(entry_json,'$.modelProvider')='text' THEN json_extract(entry_json,'$.modelProvider') END), 1, 128),
+           CASE WHEN json_type(entry_json,'$.authProfileOverride')='text' THEN substr(json_extract(entry_json, '$.authProfileOverride'), 1, 128) END
+    FROM session_nodes
     WHERE session_key IN recent
       AND length(current_session_id) BETWEEN 1 AND 256
       AND CASE WHEN length(CAST(entry_json AS BLOB)) <= 65536 AND json_valid(entry_json)
@@ -84,10 +110,10 @@ def openclaw(db, now):
     db.execute("BEGIN")      # consistent snapshot of writers and events
     ms = int(now * 1000)
     live = []
-    for sid, updated in db.execute(WRITERS, (ms - 3600000, ms + 100)):
+    for sid, updated, provider, profile in db.execute(WRITERS, (ms - 3600000, ms + 100)):
         latest = db.execute(LATEST, (sid, ms - TOOL_MS, ms - WRITER_MS, ms + 100)).fetchone()
         at, name = latest or (updated, None)
         seen = max(at, updated)
         if ms - seen <= WRITER_MS:
-            live.append({"kind": tool_kind(name), "at": seen / 1000})
+            live.append({"kind": tool_kind(name), "at": seen / 1000, "who": identity(provider, profile)})
     return merge(*live)

@@ -14,7 +14,7 @@ def login(folder, expires_in):
 def test_accounts_default_and_configured():
     assert [a["label"] for a in sources.claude_accounts({})] == ["CLAUDE"]
     got = sources.claude_accounts({"claude_accounts": [{"label": "school", "dir": "~/.claude-school", "renew": True}]})
-    assert got == [{"label": "SCHOOL", "dir": os.path.join(sources.HOME, ".claude-school"), "renew": True}]
+    assert got == [{"label": "school", "dir": os.path.join(sources.HOME, ".claude-school"), "renew": True}]
 
 
 def test_login_problems_are_named(tmp_path):

@@ -105,7 +105,7 @@ def rollout(home, days, name):
 
 
 def event(total, last, seconds=0):
-    local = datetime.datetime.combine(datetime.date.today(), datetime.time()) + datetime.timedelta(seconds=seconds)
+    local = datetime.datetime.now().replace(microsecond=0) + datetime.timedelta(seconds=seconds - 3600)
     ts = local.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     info = {"total_token_usage": {"total_tokens": total}, "last_token_usage": {"total_tokens": last, "cached_input_tokens": 4}}
     return json.dumps({"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": info}}) + "\n"
@@ -115,7 +115,7 @@ def test_rollouts_incremental(tmp_path, monkeypatch):
     home = tmp_path / "custom"
     monkeypatch.setenv("CODEX_HOME", str(home))
     p = rollout(home, 1, "main")
-    p.write_text(event(100, 100, -1) + 'broken "token_count"\n{"type":"event_msg","payload":{"type":"token_count","info":null}}\n')
+    p.write_text(event(100, 100, -sources.DAY) + 'broken "token_count"\n{"type":"event_msg","payload":{"type":"token_count","info":null}}\n')
     os.utime(p, (1000, 1000))
     assert sources.tokens_today([]) == 0
     shared = event(150, 10, 2)
@@ -151,4 +151,4 @@ def test_combined_tokens(tmp_path, monkeypatch):
 def test_today_label():
     dr = Mock()
     render.usage(dr, 0, 0, 300, 72, None, None, 12300000, None)
-    assert [c.args[1] for c in dr.text.call_args_list[-2:]] == ["TODAY", "12.3M tokens"]
+    assert [c.args[1] for c in dr.text.call_args_list[-2:]] == ["Tokens:", "12.3M last 24H"]

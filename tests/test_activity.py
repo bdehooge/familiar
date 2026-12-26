@@ -200,6 +200,34 @@ def test_writerless_child(claw):
         assert not sources.subagent_activity()["kind"]
 
 
+def test_openclaw_says_which_provider(claw):
+    def who(**entry):
+        entry = json.dumps(dict(entry, activeWriterRunId="run", description="secret"))
+        claw.execute("INSERT OR REPLACE INTO session_nodes VALUES(?,'current',?,?)", (MAIN, entry, int(time.time() * 1000)))
+        return sources.openclaw_activity()["who"]
+    assert who(modelProvider="antigravity-cli") == "antigravity-cli"
+    assert who(modelProvider="openai", providerOverride="anthropic", authProfileOverride="anthropic:school") == "anthropic@anthropic:school"
+    assert who(modelProvider="openai", authProfileOverride="anthropic:school") == "openai"      # left over from another provider
+    assert not who() and not who(modelProvider={"a": 1}, authProfileOverride=5)
+    assert who(providerOverride="", modelProvider="openai") == "openai"
+
+
+def test_running_children_show_their_models(claw):
+    path = os.path.join(os.environ["OPENCLAW_STATE_DIR"], "state")
+    os.mkdir(path)
+    now = int(time.time() * 1000)
+    runs = [("running", "antigravity-cli/gemini-4-neon"), ("running", "anthropic/claude-opus-5-6@anthropic:school"),
+            ("terminal", "openai-codex/gpt"), ("running", None)]
+    with closing(sqlite3.connect(os.path.join(path, "openclaw.sqlite"), isolation_level=None)) as db:
+        db.execute("CREATE TABLE subagent_runs(requester_session_key,child_session_key,created_at,payload_json)")
+        for i, (status, model) in enumerate(runs):
+            db.execute("INSERT INTO subagent_runs VALUES(?,?,?,?)", (MAIN, SUB + str(i), now - i * 1000 - 1000,
+                       json.dumps({"execution": {"status": status}, "model": model, "task": "secret"})))
+    state = sources.subagent_activity()
+    assert state["who"] == "antigravity-cli" and state["active"] == ["anthropic@anthropic:school", "antigravity-cli"]
+    assert "secret" not in str(state)
+
+
 def test_terminal_writer_and_old_subagents(claw):
     claw.execute("BEGIN")
     claw.executemany("INSERT INTO session_nodes VALUES(?, 'old', '{}', 0)",

@@ -2,14 +2,14 @@
 
 - system():        CPU / GPU / RAM load, temperature and power for the footer table
 - claude_usage():  Claude plan 5-hour and weekly utilization (same endpoint Claude Code's /usage shows)
-- tokens_today():  Claude Code, Codex and OpenClaw tokens today, summed from local transcripts
+- tokens_today():  Claude Code, Codex and OpenClaw tokens in the last 24 hours, summed from local transcripts
 - claude_code(), openclaw_activity(): current activity from hook files and local session metadata
 """
 import datetime, glob, json, os, pathlib, shutil, sqlite3, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
 from contextlib import closing
 from itertools import islice
 
-from . import activity
+from . import activity, hook
 
 HOME = os.path.expanduser("~")
 CC_SESSIONS = os.path.join(HOME, ".familiar", "sessions")
@@ -216,9 +216,36 @@ def claude_accounts(cfg):
     out = []
     for a in cfg.get("claude_accounts") or []:
         if isinstance(a, dict) and a.get("dir"):
-            out.append({"label": str(a.get("label") or "CLAUDE").upper()[:9], "dir": os.path.abspath(os.path.expanduser(a["dir"])),
+            out.append({"label": str(a.get("label") or "CLAUDE"), "dir": os.path.abspath(os.path.expanduser(a["dir"])),
                         "renew": bool(a.get("renew"))})
     return out or [{"label": "CLAUDE", "dir": CLAUDE_DIR, "renew": False}]
+
+
+PROVIDERS = {"anthropic": "Claude", "claude-cli": "Claude", "openai": "OpenAI", "google": "Gemini", "claude": "Claude"}
+
+
+def known_agents(cfg, accounts):
+    """{identity: (footer row, name)} for agents that can be placed without guessing. OpenClaw's own Claude and OpenAI
+    calls don't name a subscription, so config "openclaw_accounts" = {profile or provider: row label} says which one."""
+    rows = {"codex": ("codex", "Codex"), "antigravity": ("antigravity", "Antigravity")}
+    known = dict(rows, **{"openai-codex": rows["codex"], "antigravity-cli": rows["antigravity"]})
+    for a in accounts:
+        row = hook.account_id(a["dir"])
+        known[row] = rows[a["label"].lower()] = row, activity.claude_name(a["label"])
+    routes = cfg.get("openclaw_accounts")
+    for route, label in (routes.items() if isinstance(routes, dict) else ()):
+        if str(label).lower() in rows:
+            known[route.lower()] = rows[str(label).lower()]
+    return known
+
+
+def agent(who, known):
+    """(row, name) for an activity identity. An unknown account gets no row, only its provider's name, if that."""
+    provider, _, profile = (who or "").partition("@")
+    mapped = known.get(provider)
+    if profile and mapped and mapped[0] not in ("codex", "antigravity"):
+        mapped = None
+    return known.get(profile) or mapped or (None, PROVIDERS.get(provider.partition(":")[0]))
 
 
 def _claude_login(folder):
@@ -313,12 +340,42 @@ def codex_usage():
     return {"primary": win(rl.get("primary_window")), "secondary": win(rl.get("secondary_window")), "plan": u.get("plan_type")}
 
 
+def antigravity_cap():
+    """{"type", "resets"} while Antigravity is known to be capped, else None. It has no usage API, so this only repeats a
+    lockout noted in the OpenClaw workspace's limits dashboard. There is no percentage to show."""
+    try:
+        with open(os.path.join(_openclaw_root(), "workspace", "dashboards", "limits", "state.json"), encoding="utf-8-sig") as f:
+            q = json.load(f)["sources"]["antigravity"]["data"]["quota"]
+        dt = datetime.datetime.fromisoformat(q["resets"].replace("Z", "+00:00"))
+        if dt.tzinfo and dt.timestamp() > time.time() and isinstance(q["type"], str) and q["type"].strip():
+            return {"type": str(q["type"])[:10], "resets": q["resets"]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+DAY = 86400
+
+
+def _keep(seen, key, at, n):
+    """Count a response once, however many lines or copies it has."""
+    old = seen.get(key, (0, 0))
+    seen[key] = max(at, old[0]), max(n, old[1])
+
+
+def _total(seen, start):
+    """Forget responses that have left the window and add up the rest."""
+    for k in [k for k, (at, _) in seen.items() if at < start]:
+        del seen[k]
+    return sum(n for _, n in seen.values())
+
+
 _tok = {"key": None, "pos": {}, "seen": {}}
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 def tokens_today(folders=None, codex=True, openclaw=True):
-    """Keep the other totals visible if one source fails."""
+    """Tokens in the last 24 hours, not since midnight. Keep the other totals visible if one source fails."""
     try:
         total = _claude_tokens((CLAUDE_DIR,) if folders is None else folders)
     except Exception:
@@ -337,13 +394,12 @@ def tokens_today(folders=None, codex=True, openclaw=True):
 
 
 def _claude_tokens(folders):
-    """Sum of input + output + cache tokens in today's Claude Code transcripts (projects/**/*.jsonl, subagents included).
+    """Sum of input + output + cache tokens in recent Claude Code transcripts (projects/**/*.jsonl, subagents included).
     Claude Code can log one response on several lines, so each response counts once. Only new lines are read."""
-    today = datetime.date.today()
-    key = (today, tuple(folders))
+    key = tuple(folders)
     if _tok["key"] != key:
         _tok.update(key=key, pos={}, seen={})
-    start = datetime.datetime.combine(today, datetime.time()).timestamp()
+    start = time.time() - DAY
     pos, seen = _tok["pos"], _tok["seen"]
     files = {os.path.realpath(f) for d in folders for f in glob.glob(os.path.join(glob.escape(d), "projects", "**", "*.jsonl"), recursive=True)}
     for fn in files:
@@ -365,20 +421,20 @@ def _claude_tokens(folders):
             pos[fn] = at
         except OSError:
             continue
-    return sum(seen.values())
+    return _total(seen, start)
 
 
 def _count(line, start, where, seen):
     try:
         j = json.loads(line)
-        if datetime.datetime.fromisoformat(j["timestamp"].replace("Z", "+00:00")).timestamp() < start:
+        ts = datetime.datetime.fromisoformat(j["timestamp"].replace("Z", "+00:00")).timestamp()
+        if ts < start:
             return
         m = j.get("message") or {}
         n = sum(int(m["usage"].get(k) or 0) for k in TOKEN_FIELDS)
     except (ValueError, KeyError, TypeError, AttributeError):
         return
-    k = (m["id"], j.get("requestId")) if m.get("id") else where
-    seen[k] = max(n, seen.get(k, 0))
+    _keep(seen, (m["id"], j.get("requestId")) if m.get("id") else where, ts, n)
 
 
 _codex_tok = {"key": None, "pos": {}, "seen": {}}
@@ -387,14 +443,13 @@ _codex_tok = {"key": None, "pos": {}, "seen": {}}
 def _codex_tokens():
     home = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
     root = os.path.join(home, "sessions")
-    today = datetime.date.today()
-    key = (today, root)
-    if _codex_tok["key"] != key:
-        _codex_tok.update(key=key, pos={}, seen={})
+    if _codex_tok["key"] != root:
+        _codex_tok.update(key=root, pos={}, seen={})
     pos, seen = _codex_tok["pos"], _codex_tok["seen"]
-    start = datetime.datetime.combine(today, datetime.time()).timestamp()
+    start = time.time() - DAY
+    today = datetime.date.today()
     recent = {os.path.join(root, day.strftime("%Y"), day.strftime("%m"), day.strftime("%d"))
-              for day in (today, today - datetime.timedelta(days=1))}
+              for day in (today - datetime.timedelta(days=n) for n in range(3))}
     for fn in glob.iglob(os.path.join(glob.escape(root), "*", "*", "*", "rollout-*.jsonl")):
         try:
             st = os.stat(fn)
@@ -412,15 +467,15 @@ def _codex_tokens():
                     if not line.endswith(b"\n"):
                         break
                     if b'"token_count"' in line:
-                        prev = _count_codex(line, today, prev, seen)
+                        prev = _count_codex(line, start, prev, seen)
                     at += len(line)
             pos[fn] = at, prev
         except OSError:
             continue
-    return sum(seen.values())
+    return _total(seen, start)
 
 
-def _count_codex(line, today, prev, seen):
+def _count_codex(line, start, prev, seen):
     try:
         j = json.loads(line)
         if j["type"] != "event_msg" or j["payload"]["type"] != "token_count":
@@ -429,12 +484,12 @@ def _count_codex(line, today, prev, seen):
         total = info["total_token_usage"]["total_tokens"]
         if total == prev or type(total) is not int:
             return prev
-        ts = datetime.datetime.fromisoformat(j["timestamp"].replace("Z", "+00:00")).astimezone()
-        if ts.date() == today:
+        ts = datetime.datetime.fromisoformat(j["timestamp"].replace("Z", "+00:00")).timestamp()
+        if ts >= start:
             last = info["last_token_usage"]["total_tokens"]
             if type(last) is int and last >= 0:
-                seen[ts, total] = last      # forks can include a copy of the parent's events
-        return total      # yesterday's last total can repeat today
+                _keep(seen, (ts, total), ts, last)      # forks can include a copy of the parent's events
+        return total      # an older total can repeat inside the window
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return prev
 
@@ -447,28 +502,49 @@ def _openclaw_root():
     return os.environ.get("OPENCLAW_STATE_DIR") or os.path.join(HOME, ".openclaw")
 
 
+def _unpack_event(blob):
+    if not blob:
+        return None
+    try:
+        import zstandard as zstd
+    except ImportError:
+        return None
+    try:
+        if zstd.frame_content_size(blob) > 8 * 1024 * 1024:
+            return None
+        return zstd.ZstdDecompressor().decompress(blob, max_output_size=8 * 1024 * 1024)
+    except (zstd.ZstdError, ValueError):
+        return None
+
+
 def _openclaw_tokens():
-    """OpenClaw's own model calls today, from its session databases (opened read-only). Calls it made through another
-    CLI (api "cli") are skipped, since Claude Code logs those itself. The format is undocumented and may change."""
+    """OpenClaw's own recent model calls, from its session databases (opened read-only). Calls it made through another
+    CLI are skipped except Antigravity, which has no separate counter. The format is undocumented and may change."""
     root = _openclaw_root()
-    today = datetime.date.today()
-    if _oc_tok["key"] != (today, root):
-        _oc_tok.update(key=(today, root), pos={}, seen={})
+    if _oc_tok["key"] != root:
+        _oc_tok.update(key=root, pos={}, seen={})
     pos, seen = _oc_tok["pos"], _oc_tok["seen"]
-    start = datetime.datetime.combine(today, datetime.time()).timestamp() * 1000
+    start = (time.time() - DAY) * 1000
     for fn in glob.glob(os.path.join(glob.escape(root), "agents", "*", "agent", "openclaw-agent.sqlite")):
         db = None
         try:
             db = sqlite3.connect(pathlib.Path(fn).as_uri() + "?mode=ro", uri=True, timeout=1)
+            compressed = any(c[1] == "event_zstd" for c in db.execute("PRAGMA table_info(transcript_events)"))
+            blob = "event_zstd" if compressed else "NULL"
             newest = db.execute("SELECT max(rowid) FROM transcript_events").fetchone()[0] or 0
             done, hi = pos.get(fn, 0), newest
             if hi < done:
                 done = 0      # the newest rows were deleted, so their numbers can be used again
-            while hi > done:      # newest first, so the first read can stop at yesterday
+            while hi > done:      # newest first, so the first read can stop at the window's start
                 lo = max(done, hi - OC_CHUNK)
-                rows = db.execute("SELECT created_at, message_role, event_json FROM transcript_events WHERE rowid > ? AND rowid <= ?",
+                rows = db.execute(f"""SELECT created_at, message_role,
+                                  CASE WHEN message_role='assistant' THEN event_json END,
+                                  CASE WHEN message_role='assistant' AND event_json IS NULL THEN {blob} END
+                                  FROM transcript_events WHERE rowid > ? AND rowid <= ?""",
                                   (lo, hi)).fetchall()
-                for _, role, text in rows:
+                for at, role, text, packed in rows:
+                    if not text and at >= start:
+                        text = _unpack_event(packed)
                     if role == "assistant" and text:
                         _count_openclaw(text, start, seen)
                 if rows and max(r[0] for r in rows) < start:
@@ -480,15 +556,15 @@ def _openclaw_tokens():
         finally:
             if db:
                 db.close()
-    return sum(seen.values())
+    return _total(seen, start)
 
 
 def _count_openclaw(text, start, seen):
     try:
         m = json.loads(text)["message"]
-        if m["timestamp"] >= start and m.get("api") != "cli":
+        if m["timestamp"] >= start and (m.get("api") != "cli" or m.get("provider") == "antigravity-cli"):
             k = m.get("responseId") or (m["timestamp"], m.get("model"))      # copied transcripts repeat a response
-            seen[k] = max(int(m["usage"].get("totalTokens") or 0), seen.get(k, 0))
+            _keep(seen, k, m["timestamp"], int(m["usage"].get("totalTokens") or 0))
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
 
@@ -501,7 +577,7 @@ def subagent_activity():
             now = time.time()
             with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
                 db.set_progress_handler(lambda: 1, 100_000)
-                row = db.execute("""
+                rows = db.execute("""
                     WITH recent AS MATERIALIZED (
                         SELECT created_at, CASE WHEN length(CAST(payload_json AS BLOB)) <= 65536
                             THEN payload_json END AS body FROM subagent_runs
@@ -511,12 +587,10 @@ def subagent_activity():
                           AND created_at BETWEEN ? AND ?
                         ORDER BY created_at DESC LIMIT 32
                     )
-                    SELECT created_at FROM recent WHERE CASE WHEN json_valid(body)
-                        THEN json_extract(body, '$.execution.status') = 'running' END
-                    ORDER BY created_at DESC LIMIT 1
-                """, (int((now - 1800) * 1000), int(now * 1000))).fetchone()
-                if row:
-                    return {"kind": "think", "at": row[0] / 1000}
+                    SELECT created_at, CASE WHEN json_type(body,'$.model')='text' THEN substr(json_extract(body, '$.model'), 1, 256) END FROM recent
+                    WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.execution.status') = 'running' END
+                """, (int((now - 1800) * 1000), int(now * 1000))).fetchall()
+                return activity.merge(*({"kind": "think", "at": at / 1000, "who": activity.model_identity(ref)} for at, ref in rows))
         return activity.merge()
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return None
@@ -559,5 +633,6 @@ def claude_code(tool_kinds=activity.TOOL_KINDS):
             flash = now - stopped < 2.2 and activity.tool_kind(s.get("last_tool"), tool_kinds) in activity.WORK_KINDS
             states.append({"stopped": stopped, "flash": flash})
         if s.get("state") in ("working", "waiting") and -0.1 <= now - ts < CC_STALE:
-            states.append({"kind": activity.tool_kind(s.get("tool"), tool_kinds), "at": ts, "waiting": s["state"] == "waiting"})
+            states.append({"kind": activity.tool_kind(s.get("tool"), tool_kinds), "at": ts, "waiting": s["state"] == "waiting",
+                           "who": hook.identifier(s.get("who"))})
     return activity.merge(*states)

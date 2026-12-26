@@ -25,6 +25,27 @@ def identifier(value):
     return ""
 
 
+def account_id(folder):
+    """A Claude Code config folder as a short hash, so the state files don't contain its path."""
+    path = os.path.normcase(os.path.realpath(os.path.expanduser(folder)))
+    return "claude:" + hashlib.sha256(path.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def identity(h, antigravity=False):
+    """Which agent and account sent this event, or "" when the event doesn't prove it."""
+    if antigravity:
+        return "antigravity"
+    path = h.get("transcript_path")
+    path = os.path.expanduser(path) if isinstance(path, str) else ""
+    # Codex first: started from a Claude Code session, it inherits CLAUDE_CONFIG_DIR.
+    if identifier(h.get("turn_id")) or os.path.basename(path).startswith("rollout-"):
+        return "codex"
+    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
+    projects = os.path.join(os.path.realpath(os.path.expanduser(folder)), "projects", "")
+    inside = path and os.path.normcase(os.path.realpath(path)).startswith(os.path.normcase(projects))
+    return account_id(folder) if inside else ""
+
+
 def state_for(ev, h):
     if ev in ("Stop", "StopFailure", "Interrupt", "SessionEnd"):
         return "idle"
@@ -126,6 +147,9 @@ def record(h, ev, ts, prefix=""):
         new = step(prev, ev, h, ts)
         if new is None:
             return
+        who = identity(h, bool(prefix)) or identifier(prev.get("who"))
+        if who:
+            new["who"] = who
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(new, f)
         for _ in range(40):

@@ -5,7 +5,7 @@ A desktop companion for **Claude Code, Codex CLI and OpenClaw**. It sits on your
 ![Orion, the bundled persona, going through all 9 moods and a Claude Code prompt](docs/demo.gif)
 
 - **Live agent state** from hooks and local OpenClaw activity. Each activity gets its own mood animation and phrase ("Following the scent…", "Burrowing…").
-- **Status footer:** CPU / GPU / RAM load, temperature and power in one table, then your Claude 5-hour and weekly usage (and Codex, if you use it) as plain percentages with reset times, and tokens used today.
+- **Status footer:** CPU / GPU / RAM load, temperature and power in one table, then one row each for your Claude accounts, Codex and Antigravity with reset times, and tokens used in the last 24 hours. A dot marks whoever is working.
 - **Persona packs:** your character, 9 moods × 10 frames, plus the phrases they say. Generate the art with the image provider you choose.
 - **Plugins** for anything else you want it to watch (an alert file from your own tooling, for example).
 
@@ -28,7 +28,15 @@ If your Codex folder exists (`$env:CODEX_HOME` or `~/.codex`), the installer als
 
 ## Activity
 
-A background worker checks once a second. Waiting sessions take priority, then the most recent active session. Only a normal hook `Stop` can trigger a completion reaction, and only when everyone is quiet. The activity snapshot contains kinds, counts and times. Prompts and command arguments are never saved or logged.
+A background worker checks once a second. Waiting sessions take priority, then the most recent active session. Only a normal hook `Stop` can trigger a completion reaction, and only when everyone is quiet. The activity snapshot contains kinds, counts, times and who is working. Prompts and command arguments are never saved or logged.
+
+**Who is working.** The bubble names the agent ("Claude (School) is editing. Pouncing…") and a dot marks every active row. Hooks identify Claude accounts by matching `CLAUDE_CONFIG_DIR` and the transcript's folder to `claude_accounts`, and Codex by its own hook fields. State files store a short hash of the account folder, never its path. For OpenClaw, Familiar reads the session's provider and auth profile, or the subagent run's model.
+
+If the account isn't certain, the bubble says just "Claude" or "OpenAI" and no row is marked. To place OpenClaw's own calls, map an auth profile, or a provider that always uses one account, to a row label:
+
+```json
+"openclaw_accounts": {"anthropic:school": "School", "openai": "Codex"}
+```
 
 **Claude Code and Codex.** Claude Code needs to pass `command` (the Python executable) and `args` (`-I` and the absolute path to `hook.py`) separately. The subprocess tests exercise this launch directly. A client that ignores `args` will miss the hook. Codex uses a PowerShell command. Hook input is capped at 8 MiB. Familiar checks up to 512 session directory entries, reads up to 8 KiB per state file and ignores activity older than 15 minutes.
 
@@ -113,8 +121,9 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 | GPU load, temp, power | the NVIDIA driver (NVML, or `nvidia-smi`), else MSI Afterburner (any GPU) |
 | CPU temp and power | [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) running (works with any brand of GPU; read from its hardware-monitor shared memory, no admin needed), or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) with Options > Remote Web Server on (port 8085). Windows exposes neither without admin rights |
 | Claude 5h / week | the plan-usage endpoint behind Claude Code's `/usage`, read with the OAuth token Claude Code already stores locally. Read-only, polled every 5 min. This endpoint is not a documented public API and may change |
-| Codex window % | the rate-limit endpoint behind the Codex CLI's `/status`, read with the token the Codex CLI stores in `~/.codex/auth.json`. Row is hidden when Codex isn't signed in. Also undocumented |
-| TODAY | Tokens used since local midnight, including cached tokens. Familiar sums Claude Code transcripts (your normal `~/.claude` and tracked accounts, including subagents) and saved Codex sessions under `$env:CODEX_HOME/sessions` or `~/.codex/sessions`. Codex runs started with `--ephemeral` don't count because Codex saves no session log for them. If you use OpenClaw, its own model calls are added from its session databases (`~/.openclaw`, opened read-only); calls it makes through another command-line tool are left out so Claude Code's aren't counted twice. Set `"openclaw": false` to skip it. |
+| Codex window % | the rate-limit endpoint behind the Codex CLI's `/status`, read with the token the Codex CLI stores in `~/.codex/auth.json`. Shows a dash when unavailable. Also undocumented |
+| Antigravity | It has no usage API, so there is no percentage. The row shows a cap and its reset time while `sources.antigravity.data.quota` (`type`, `resets`) in `~/.openclaw/workspace/dashboards/limits/state.json` reports one, otherwise a dash. A dash does not mean there is quota left |
+| Tokens | Tokens used in the last 24 hours (rolling, not since midnight), including cached tokens. Familiar sums Claude Code transcripts (your normal `~/.claude` and tracked accounts, including subagents) and saved Codex sessions under `$env:CODEX_HOME/sessions` or `~/.codex/sessions`. Codex runs started with `--ephemeral` don't count because Codex saves no session log for them. If you use OpenClaw, its own model calls are added from its session databases (`~/.openclaw`, opened read-only); Antigravity calls recorded by OpenClaw count, but other CLI calls are skipped to avoid duplicates. Install the optional Python zstandard package to include compressed OpenClaw events. Set `"openclaw": false` to skip it. |
 
 The CPU / GPU / RAM table is optional. By default (`"hardware": "auto"`) it appears once Afterburner or LibreHardwareMonitor is found; right-click > Hardware table pins it on or off. The Claude / Codex rows always show with the footer.
 
@@ -142,7 +151,7 @@ Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus
 ```
 familiar/app.py        window, mood state machine, menu
 familiar/render.py     sprite + bubble + footer drawing (headless-testable)
-familiar/sources.py    system stats, Claude and Codex usage, tokens today, agent state
+familiar/sources.py    system stats, plan usage, 24-hour tokens, agent state and identity
 familiar/activity.py   shared tool classification, session priority and OpenClaw activity
 familiar/hook.py       hook handler (one state file per session in ~/.familiar/sessions)
 familiar/install.py    adds/removes the hooks
