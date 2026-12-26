@@ -94,17 +94,25 @@ def test_waiting_agent_speaks_and_every_live_one_is_marked():
 
 
 # ---- Antigravity
-def test_antigravity_cap(tmp_path, monkeypatch):
+def test_antigravity_usage(tmp_path, monkeypatch):
     folder = tmp_path / ".openclaw" / "workspace" / "dashboards" / "limits"
     folder.mkdir(parents=True)
-    quota = {"type": "5-hour", "resets": iso(time.time() + 3900).replace("+00:00", "Z"), "model": "m"}
-    put = lambda q: (folder / "state.json").write_text(json.dumps({"sources": {"antigravity": {"data": {"quota": q}}}}))
-    assert sources.antigravity_cap() is None
-    put(quota)
-    assert sources.antigravity_cap() == {"type": "5-hour", "resets": quota["resets"]}
-    for q in (None, dict(quota, resets=iso(time.time() - 5)), {"type": "5-hour"}, "junk"):
-        put(q)
-        assert sources.antigravity_cap() is None
+    now = time.time()
+    z = lambda secs: iso(now + secs).replace("+00:00", "Z")
+
+    def read(data, age=0):
+        (folder / "state.json").write_text(json.dumps({"sources": {"antigravity": {"at": z(-age), "data": data}}}))
+        return sources.antigravity_usage()
+
+    assert sources.antigravity_usage() is None
+    five, week = {"pct": 11.3, "resets": z(3900)}, {"pct": 4, "resets": z(90000)}
+    assert read({"five": five, "week": week}) == {"five": five, "week": week, "stale": False}
+    assert read({"five": five, "week": None}, 1000) == {"five": five, "week": None, "stale": True}
+    assert read({"five": dict(five, resets=z(-5))})["five"] == {"pct": 0.0, "resets": None}      # started again
+    assert read({"five": {"pct": 0, "resets": None}})["five"] == {"pct": 0.0, "resets": None}
+    assert read({"five": five}, 90000) is None
+    for bad in (None, "junk", {}, {"quota": None}, {"five": {"resets": z(5)}}, {"five": {"pct": 1, "resets": "2026-12-26T10:00:00"}}):
+        assert read(bad) is None
 
 
 # ---- drawing
@@ -124,11 +132,11 @@ def test_five_rows_fit_and_mark_who_is_active():
     win = lambda name, days: {"name": name, "pct": 100, "resets": iso(time.time() + days * 86400 - 60)}
     claude = [{"label": n, "id": n, "five": win("5h", 0.2), "week": win("wk", 7)} for n in ("Personal", "School")]
     rows, right = drawn(claude=claude, codex={"primary": win("5h", 0.2), "secondary": win("30d", 30)}, tokens=12_300_000,
-                        antigravity={"type": "5-hour", "resets": iso(time.time() + 3930)}, active=["School", "codex"])
+                        antigravity={"five": win("5h", 0.2), "week": win("wk", 7)}, active=["School", "codex"])
     dot = chr(8226)
     assert [r[:2] if r[0] == dot else r[:1] for r in rows] == [
         ["Claude (Personal)"], [dot, "Claude (School)"], [dot, "Codex"], ["Antigravity"], ["Tokens:"]]
-    assert rows[3][1] == "5-hour cap · 1h 05m" and rows[4][1] == "12.3M last 24H"
+    assert rows[3][1:3] == ["5h", "100%"] and rows[3][4:6] == ["wk", "100%"] and rows[4][1] == "12.3M last 24H"
     assert "· 6d 23h" in rows[0] and right <= 4 + 322 - 6
 
 

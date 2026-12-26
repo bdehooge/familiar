@@ -340,18 +340,28 @@ def codex_usage():
     return {"primary": win(rl.get("primary_window")), "secondary": win(rl.get("secondary_window")), "plan": u.get("plan_type")}
 
 
-def antigravity_cap():
-    """{"type", "resets"} while Antigravity is known to be capped, else None. It has no usage API, so this only repeats a
-    lockout noted in the OpenClaw workspace's limits dashboard. There is no percentage to show."""
+def antigravity_usage():
+    """Antigravity's Gemini limits as {"five", "week", "stale"}, or None without a reading from the last day.
+    The OpenClaw workspace's limits dashboard reads them with `agy usage --json` every few minutes; this only reads its file."""
+    def at(s):
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if not dt.tzinfo:
+            raise ValueError("no time zone")
+        return dt.timestamp()
+
+    def win(w):
+        if not w:
+            return None
+        done = w.get("resets") and at(w["resets"]) <= time.time()      # the window has started again since the reading
+        return {"pct": 0.0 if done else float(w["pct"]), "resets": None if done else w.get("resets")}
+
     try:
         with open(os.path.join(_openclaw_root(), "workspace", "dashboards", "limits", "state.json"), encoding="utf-8-sig") as f:
-            q = json.load(f)["sources"]["antigravity"]["data"]["quota"]
-        dt = datetime.datetime.fromisoformat(q["resets"].replace("Z", "+00:00"))
-        if dt.tzinfo and dt.timestamp() > time.time() and isinstance(q["type"], str) and q["type"].strip():
-            return {"type": str(q["type"])[:10], "resets": q["resets"]}
+            src = json.load(f)["sources"]["antigravity"]
+        age, five, week = time.time() - at(src["at"]), win(src["data"].get("five")), win(src["data"].get("week"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return None
+        return None
+    return {"five": five, "week": week, "stale": age > 900} if age < 86400 and (five or week) else None
 
 
 DAY = 86400

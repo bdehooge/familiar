@@ -197,8 +197,9 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err, antigravity=None, a
         value(yy, "-")
     yy += ROW_H
     row_name(yy, "Antigravity", "antigravity")
-    if antigravity:
-        value(yy, "%s cap · %s" % (antigravity["type"], until(antigravity["resets"])), fill=HOT)
+    wins = [(n, v) for n, v in (("5h", (antigravity or {}).get("five")), ("wk", (antigravity or {}).get("week"))) if v]
+    if wins:
+        windows(yy, wins, antigravity.get("stale"))
     else:
         value(yy, "-")
     yy += ROW_H

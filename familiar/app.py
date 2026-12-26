@@ -246,7 +246,7 @@ class Poller(threading.Thread):
             now = time.time()
             if now >= next_tokens:
                 next_tokens = now + 60
-                d["antigravity"] = sources.antigravity_cap() if self.openclaw else None
+                d["antigravity"] = sources.antigravity_usage() if self.openclaw else None
                 try:
                     d["tokens"] = sources.tokens_today([a["dir"] for a in self.accounts] + [sources.CLAUDE_DIR], codex=self.codex,
                                                        openclaw=self.openclaw)
