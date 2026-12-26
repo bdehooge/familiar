@@ -1,4 +1,5 @@
 """Hook state mapping: python -m pytest tests"""
+from familiar import hook, install
 from familiar.hook import state_for
 
 
@@ -23,3 +24,10 @@ def test_notification_types():
 def test_turn_boundaries():
     assert state_for("Stop", {}) == "idle"
     assert state_for("UserPromptSubmit", {}) == "working"
+
+
+def test_only_hook_metadata_survives():
+    assert set(hook.EVENTS) == set(install.EVENTS + install.CODEX_EVENTS)
+    for bad in ({"args": "secret"}, "Bash secret", "secret" * 1000):
+        assert "secret" not in str(hook.step({}, "PreToolUse", {"tool_name": bad}, 1))
+        assert "secret" not in str(hook.step({}, "PermissionRequest", {"tool_use_id": bad}, 1))

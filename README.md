@@ -1,10 +1,10 @@
 # Familiar
 
-A desktop companion for **Claude Code and Codex CLI**. It sits on your desktop, shows what your agent is doing in your persona's voice, and keeps an eye on your plan limits and your machine.
+A desktop companion for **Claude Code, Codex CLI and OpenClaw**. It sits on your desktop, shows what your agent is doing in your persona's voice, and keeps an eye on your plan limits and your machine.
 
 ![Orion, the bundled persona, going through all 9 moods and a Claude Code prompt](docs/demo.gif)
 
-- **Live agent state** through Claude Code and Codex hooks: thinking, reading, running commands, editing, waiting on you (permission prompts, questions and plan approval), done. Each activity gets its own mood animation and phrase ("Following the scent…", "Burrowing…").
+- **Live agent state** from hooks and local OpenClaw activity. Each activity gets its own mood animation and phrase ("Following the scent…", "Burrowing…").
 - **Status footer:** CPU / GPU / RAM load, temperature and power in one table, then your Claude 5-hour and weekly usage (and Codex, if you use it) as plain percentages with reset times, and tokens used today.
 - **Persona packs:** your character, 9 moods × 10 frames, plus the phrases they say. Generate the art with the image provider you choose.
 - **Plugins** for anything else you want it to watch (an alert file from your own tooling, for example).
@@ -25,6 +25,20 @@ The installer updates `settings.json` in your normal Claude Code folder and ever
 If your Codex folder exists (`$env:CODEX_HOME` or `~/.codex`), the installer also updates its `hooks.json`. **Open Codex, type `/hooks` and trust Familiar's hooks** after installing or changing them. Codex checks the event, list position and contents. Running the installer again leaves correct Codex hooks in place.
 
 `--dir PATH` limits installation or removal to that one Claude Code folder. Otherwise, `--remove` removes only Familiar's hooks from both tools, even with Codex disabled.
+
+## Activity
+
+A background worker checks once a second. Waiting sessions take priority, then the most recent active session. Only a normal hook `Stop` can trigger a completion reaction, and only when everyone is quiet. The activity snapshot contains kinds, counts and times. Prompts and command arguments are never saved or logged.
+
+**Claude Code and Codex.** Claude Code needs to pass `command` (the Python executable) and `args` (`-I` and the absolute path to `hook.py`) separately. The subprocess tests exercise this launch directly. A client that ignores `args` will miss the hook. Codex uses a PowerShell command. Hook input is capped at 8 MiB. Familiar checks up to 512 session directory entries, reads up to 8 KiB per state file and ignores activity older than 15 minutes.
+
+**OpenClaw.** Familiar opens `~/.openclaw/agents/main/agent/openclaw-agent.sqlite` read-only, following `OPENCLAW_STATE_DIR` if set. Set `"openclaw": false` to disable both activity and token reads. Activity covers `agent:main:main` and recent `agent:main:subagent:*` sessions (32 candidates total), excluding cron. It follows the current session regardless of model or route, including Claude and Antigravity.
+
+For CLI-backed children without a writer, the last 32 direct main-session subagent runs in state/openclaw.sqlite can signal thinking for up to 30 minutes. Quick hook commands retain a 1.6-second typing hint after a normal stop, only when no session is active.
+
+An active writer needs a node update or event in the last five minutes. Only the latest event can indicate a tool, for up to 30 seconds. Compressed or unreadable events leave a fresh writer thinking. Assistant `stop` can mean progress, so OpenClaw alone returns to idle silently. Very quiet runs, missing writer IDs, JSON over 64 KiB and changes to the local schema or SQLite JSON support can hide activity.
+
+**Standalone Antigravity.** Only use this if your setup can forward compatible hook JSON on stdin. Run your trusted Python executable with `-I "<absolute path to familiar\hook.py>" --antigravity`. Send one event per invocation with a stable `session_id`, e.g. `{"hook_event_name":"PreToolUse","session_id":"demo","tool_name":"run_command"}`. Forward the same lifecycle events as Claude Code, including `Stop` on success or `Interrupt` on cancellation. This mode isolates session IDs and ignores unknown events. Familiar does no automatic Antigravity registration or process detection.
 
 ## The moods
 
@@ -116,7 +130,6 @@ Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus
 - Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
 - `python -m familiar.doctor` to check an install
 - Optional sound or notification when Claude is waiting or done, and usage warnings
-- A tiny OpenClaw bridge plugin, so OpenClaw sessions drive the same moods
 
 **Later**
 - AMD / Intel GPU stats without Afterburner
@@ -130,7 +143,8 @@ Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus
 familiar/app.py        window, mood state machine, menu
 familiar/render.py     sprite + bubble + footer drawing (headless-testable)
 familiar/sources.py    system stats, Claude and Codex usage, tokens today, agent state
-familiar/hook.py       Claude Code and Codex hook handler (one state file per session in ~/.familiar/sessions)
+familiar/activity.py   shared tool classification, session priority and OpenClaw activity
+familiar/hook.py       hook handler (one state file per session in ~/.familiar/sessions)
 familiar/install.py    adds/removes the hooks
 familiar/files.py      safe reading and writing of JSON files
 familiar/plugins/      optional watchers

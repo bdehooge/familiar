@@ -1,18 +1,28 @@
 """Claude Code and Codex hook handler, wired by "python -m familiar.install" and run by its full path.
 
 Reads the hook JSON on stdin and records each session's state in its own file under ~/.familiar/sessions.
+Pass --antigravity only for explicitly forwarded, compatible events.
 Never prints, never blocks for long, always exits 0 so it can't disturb Claude Code. Standard library only.
 """
 import hashlib, json, os, sys, time
 
 SESSIONS = os.path.join(os.path.expanduser("~"), ".familiar", "sessions")
 KEEP_SEC = 6 * 3600
+MAX_INPUT = 8 * 1024 * 1024
 
 # Tools that block on the user. They only show up as PreToolUse, never as a Notification.
 ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 # Notification types that mean "nothing to approve": the 60s idle nudge, login done.
 IDLE_NOTES = ("idle_prompt", "auth_success")
 TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+EVENTS = TOOL_EVENTS + ("UserPromptSubmit", "Notification", "PermissionRequest", "Stop", "StopFailure", "Interrupt", "SessionEnd")
+
+
+def identifier(value):
+    """Keep short tool names and IDs, never objects or command lines."""
+    if isinstance(value, str) and len(value) <= 256 and not any(c.isspace() for c in value):
+        return value
+    return ""
 
 
 def state_for(ev, h):
@@ -45,13 +55,19 @@ def step(prev, ev, h, ts):
     state = state_for(ev, h)
     tool = ""
     if ev == "PreToolUse":
-        tool = h.get("tool_name") or ""
+        tool = identifier(h.get("tool_name"))
     elif state == "working" and ev != "UserPromptSubmit" and prev.get("state") == "working":
-        tool = prev.get("tool", "")
+        tool = identifier(prev.get("tool"))
     new = {"state": state, "tool": tool, "event": ev, "ts": ts,
            "stopped": ts if ev == "Stop" else prev.get("stopped", 0)}      # last normal finish
-    if ev in ("PreToolUse", "PermissionRequest") and state == "waiting" and h.get("tool_use_id"):
-        new["wait_id"] = h["tool_use_id"]
+    # Retain a display hint across fast Stop -> SessionEnd, not a live session.
+    if ev == "Stop" and prev.get("state") == "working":
+        new["last_tool"] = identifier(prev.get("tool"))
+    elif ev == "SessionEnd" and prev.get("event") == "Stop":
+        new["last_tool"] = identifier(prev.get("last_tool"))
+    wait_id = identifier(h.get("tool_use_id"))
+    if ev in ("PreToolUse", "PermissionRequest") and state == "waiting" and wait_id:
+        new["wait_id"] = wait_id
     return new
 
 
@@ -90,16 +106,16 @@ def lock(path):
     return False
 
 
-def record(h, ev, ts):
+def record(h, ev, ts, prefix=""):
     os.makedirs(SESSIONS, exist_ok=True)
     sid = hashlib.sha256(str(h.get("session_id") or "unknown").encode("utf-8", "replace")).hexdigest()[:24]
-    path = os.path.join(SESSIONS, sid + ".json")
+    path = os.path.join(SESSIONS, prefix + sid + ".json")
     tmp, lk = "%s.%d.tmp" % (path, os.getpid()), path + ".lock"
     held = lock(lk)
     try:
         try:
-            with open(path, encoding="utf-8") as f:
-                prev = json.load(f)
+            with open(path, "rb") as f:
+                prev = json.loads(f.read(8192))
         except (OSError, ValueError):
             prev = {}
         new = step(prev, ev, h, ts)
@@ -135,10 +151,19 @@ def cleanup():
 def main():
     try:
         ts = started_ms()
-        h = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+        raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+        if len(raw) > MAX_INPUT:
+            return
+        h = json.loads(raw.decode("utf-8", "replace"))
         ev = h.get("hook_event_name") or ""
-        if ev:
-            record(h, ev, ts)
+        if ev not in EVENTS:
+            return
+        prefix = ""
+        if sys.argv[1:]:
+            if sys.argv[1:] != ["--antigravity"] or not identifier(h.get("session_id")):
+                return
+            prefix = "antigravity-"
+        record(h, ev, ts, prefix)
         if ev == "UserPromptSubmit":
             cleanup()
     except Exception:

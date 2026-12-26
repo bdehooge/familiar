@@ -3,9 +3,13 @@
 - system():        CPU / GPU / RAM load, temperature and power for the footer table
 - claude_usage():  Claude plan 5-hour and weekly utilization (same endpoint Claude Code's /usage shows)
 - tokens_today():  Claude Code, Codex and OpenClaw tokens today, summed from local transcripts
-- claude_code():   what Claude Code is doing right now (written by familiar.hook)
+- claude_code(), openclaw_activity(): current activity from hook files and local session metadata
 """
 import datetime, glob, json, os, pathlib, shutil, sqlite3, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
+from contextlib import closing
+from itertools import islice
+
+from . import activity
 
 HOME = os.path.expanduser("~")
 CC_SESSIONS = os.path.join(HOME, ".familiar", "sessions")
@@ -439,10 +443,14 @@ _oc_tok = {"key": None, "pos": {}, "seen": {}}
 OC_CHUNK = 2000
 
 
+def _openclaw_root():
+    return os.environ.get("OPENCLAW_STATE_DIR") or os.path.join(HOME, ".openclaw")
+
+
 def _openclaw_tokens():
     """OpenClaw's own model calls today, from its session databases (opened read-only). Calls it made through another
     CLI (api "cli") are skipped, since Claude Code logs those itself. The format is undocumented and may change."""
-    root = os.environ.get("OPENCLAW_STATE_DIR") or os.path.join(HOME, ".openclaw")
+    root = _openclaw_root()
     today = datetime.date.today()
     if _oc_tok["key"] != (today, root):
         _oc_tok.update(key=(today, root), pos={}, seen={})
@@ -485,36 +493,71 @@ def _count_openclaw(text, start, seen):
         pass
 
 
-def claude_code(tool_kinds):
-    """What the live Claude Code sessions are doing: {"kind": 'think', 'read', 'shell', ..., 'wait' or None,
-    "waiting": sessions waiting on you, "stopped": when a turn last finished normally}.
-    None when the state can't be read right now, which is not the same as idle."""
+def subagent_activity():
+    """Some CLI-backed children run without a transcript writer. Never infer a tool."""
+    path = pathlib.Path(_openclaw_root(), "state", "openclaw.sqlite")
     try:
-        names = [n for n in os.listdir(CC_SESSIONS) if n.endswith(".json")]
+        if path.is_file():
+            now = time.time()
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+                db.set_progress_handler(lambda: 1, 100_000)
+                row = db.execute("""
+                    WITH recent AS MATERIALIZED (
+                        SELECT created_at, CASE WHEN length(CAST(payload_json AS BLOB)) <= 65536
+                            THEN payload_json END AS body FROM subagent_runs
+                        WHERE requester_session_key = 'agent:main:main'
+                          AND child_session_key GLOB 'agent:main:subagent:?*'
+                          AND child_session_key NOT LIKE '%:cron:%'
+                          AND created_at BETWEEN ? AND ?
+                        ORDER BY created_at DESC LIMIT 32
+                    )
+                    SELECT created_at FROM recent WHERE CASE WHEN json_valid(body)
+                        THEN json_extract(body, '$.execution.status') = 'running' END
+                    ORDER BY created_at DESC LIMIT 1
+                """, (int((now - 1800) * 1000), int(now * 1000))).fetchone()
+                if row:
+                    return {"kind": "think", "at": row[0] / 1000}
+        return activity.merge()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def openclaw_activity():
+    path = pathlib.Path(_openclaw_root(), "agents", "main", "agent", "openclaw-agent.sqlite")
+    try:
+        if not path.is_file():
+            return activity.merge()
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            return activity.openclaw(db, time.time())
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def claude_code(tool_kinds=activity.TOOL_KINDS):
+    """Claude Code, Codex and explicitly forwarded hooks. None means temporarily unreadable."""
+    try:
+        with os.scandir(CC_SESSIONS) as entries:
+            paths = [e.path for e in islice(entries, 512) if e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
     except FileNotFoundError:
-        names = []
+        return activity.merge()
     except OSError:
         return None
-    now, live, stopped = time.time(), [], 0.0
-    for n in names:
+    now, states = time.time(), []
+    for path in paths:
         try:
-            with open(os.path.join(CC_SESSIONS, n), encoding="utf-8") as f:
-                s = json.load(f)
+            with open(path, "rb") as f:
+                s = json.loads(f.read(8192))
             ts = s.get("ts", 0) / 1000
+            stopped = s.get("stopped", 0) / 1000
         except FileNotFoundError:
             continue
         except OSError:
             return None
-        except (ValueError, AttributeError, TypeError):
+        except (ValueError, AttributeError, TypeError, OverflowError, RecursionError):
             continue
-        stopped = max(stopped, s.get("stopped", 0) / 1000)
-        if s.get("state") in ("working", "waiting") and now - ts < CC_STALE:
-            live.append(s)
-    waiting = sum(s["state"] == "waiting" for s in live)
-    kind = None
-    if waiting:
-        kind = "wait"
-    elif live:
-        base = (max(live, key=lambda s: s["ts"]).get("tool") or "").split("__")[-1]
-        kind = next((k for k, tools in tool_kinds if base in tools), "think")
-    return {"kind": kind, "waiting": waiting, "stopped": stopped}
+        if 0 < stopped <= now:
+            flash = now - stopped < 1.6 and activity.tool_kind(s.get("last_tool"), tool_kinds) in activity.WORK_KINDS
+            states.append({"stopped": stopped, "flash": flash})
+        if s.get("state") in ("working", "waiting") and 0 <= now - ts < CC_STALE:
+            states.append({"kind": activity.tool_kind(s.get("tool"), tool_kinds), "at": ts, "waiting": s["state"] == "waiting"})
+    return activity.merge(*states)

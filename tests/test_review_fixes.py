@@ -123,12 +123,14 @@ def test_install_covers_every_account(tmp_path, monkeypatch):
 
 
 # ---- the hook itself, run the way Claude Code runs it
-def fire(home, events, cwd=None):
+def fire(home, events, cwd=None, args=()):
     h = install.entry("PreToolUse")["hooks"][0]
+    assert h["command"] == install.python() and h["args"] == ["-I", install.HOOK]
+    assert h["async"] and h["onFailure"] == "continue"
     env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
     ps = []
     for e in events:
-        p = subprocess.Popen([sys.executable] + h["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=str(cwd or home), env=env)
+        p = subprocess.Popen([h["command"], *h["args"], *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=str(cwd or home), env=env)
         p.stdin.write(json.dumps(e, ensure_ascii=False).encode("utf-8"))
         p.stdin.close()
         ps.append(p)
@@ -149,6 +151,18 @@ def test_hook_ignores_files_in_the_project(tmp_path):
         (proj / f).write_text("print('project code ran')")
     fire(tmp_path, [{"hook_event_name": "UserPromptSubmit", "session_id": "a", "prompt": "caf\u00e9 \u201d"}], proj)
     assert states(tmp_path)[0]["state"] == "working"
+
+
+def test_explicit_antigravity_hook(tmp_path):
+    event = dict(hook_event_name="PreToolUse", session_id="same", tool_name="run_command",
+                 prompt="secret", tool_input={"command": "secret"})
+    fire(tmp_path, [dict(event, tool_name="Bash")])
+    fire(tmp_path, [event, dict(event, hook_event_name="Unknown", session_id="other"),
+                    dict(event, session_id="")], args=["--antigravity"])
+    assert sorted(s["tool"] for s in states(tmp_path)) == ["Bash", "run_command"]
+    assert "secret" not in str(states(tmp_path))
+    fire(tmp_path, [dict(event, hook_event_name="Stop")], args=["--antigravity"])
+    assert sorted(s["state"] for s in states(tmp_path)) == ["idle", "working"]
 
 
 def test_simultaneous_hooks_lose_nothing(tmp_path):
@@ -232,12 +246,13 @@ class Pet:
         me.save, me.settle, me.set_visible, me.fullscreen_here = (lambda *a: None), (lambda: None), (lambda v: None), (lambda: False)
         me.say = lambda text, secs=7: self.said.append(text)
         monkeypatch.setattr(app, "time", types.SimpleNamespace(time=lambda: self.now))
-        monkeypatch.setattr(app.sources, "claude_code", lambda k: self.state)
+        monkeypatch.setattr(app.sources, "claude_code", lambda *a: pytest.fail("hook I/O on UI thread"))
+        monkeypatch.setattr(app.sources, "openclaw_activity", lambda: pytest.fail("SQLite on UI thread"))
         monkeypatch.setattr(app.w32, "idle_s", lambda: 100)
 
     def tick(self, state=None, secs=1):
         self.now += secs
-        self.state = state
+        self.me.poller.data["activity"] = state
         self.me.think()
         return self.me.mood
 
@@ -253,6 +268,26 @@ def test_only_a_real_finish_is_celebrated(monkeypatch):
     assert p.tick(dict(quiet, stopped=p.now + 60), 60) == "happy" and "Done!" in p.said
     p.tick(dict(busy, kind="wait", waiting=2), 100)
     assert any(s.startswith("2 sessions") for s in p.said)
+
+
+@windows
+def test_a_stop_while_busy_is_not_replayed(monkeypatch):
+    p = Pet(monkeypatch)
+    busy = {"kind": "think", "waiting": 0, "stopped": 0}
+    p.tick(busy)
+    other = dict(busy, stopped=p.now + 30)
+    assert p.tick(other, 30) == "think"
+    assert p.tick(dict(other, kind=None)) == "idle" and "Done!" not in p.said
+
+
+@windows
+def test_new_work_cancels_the_done_reaction(monkeypatch):
+    p = Pet(monkeypatch)
+    p.me.say = types.MethodType(app.Familiar.say, p.me)
+    busy = {"kind": "think", "waiting": 0, "stopped": 0}
+    p.tick(busy)
+    assert p.tick(dict(busy, kind=None, stopped=p.now + 30), 30) == "happy"
+    assert p.tick(busy) == "think" and p.me.bubble != "Done!"
 
 
 # ---- alerts

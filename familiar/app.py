@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from . import files, render, sources
+from .activity import TOOL_KINDS, WORK_KINDS, merge
 from .persona import MOODS, Persona, find_personas
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
@@ -19,14 +20,6 @@ LOGF = os.path.join(CFG_DIR, "familiar.log")
 USAGE = os.path.join(CFG_DIR, "usage.json")      # last reading per account, so a restart neither forgets nor asks again
 CH_STATS, CH_BARE = 470, 360
 GPU_BUSY, HOT_C, COOL_C, SAD_PCT = 60, 83, 78, 95
-TOOL_KINDS = [("read", ("Read", "Grep", "Glob", "LS", "NotebookRead", "view_image", "sessions_history", "sessions_search")),
-              ("shell", ("Bash", "PowerShell", "exec", "process", "terminal")),
-              ("edit", ("Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch")),
-              ("web", ("WebFetch", "WebSearch", "web_fetch", "web_search", "browser")),
-              ("agent", ("Agent", "Task", "sessions_spawn", "sessions_send", "subagents", "Workflow")),
-              ("memory", ("memory_search", "memory_get")),
-              ("media", ("image_generate", "music_generate", "video_generate"))]
-WORK_KINDS = ("shell", "edit")
 SIZES, SIZE_MIN, SIZE_MAX, SIZE_ID = (75, 100, 125, 150, 175, 200, 250), 0.5, 3.0, 20      # SIZE_ID: menu ids
 PERSONA_ID, MAX_PERSONAS = 100, 40
 USAGE_SEC, BACKOFF_SEC, RENEW_SEC = 300, 1200, 1800      # the usage endpoint rate-limits hard, so poll gently
@@ -109,6 +102,7 @@ class Poller(threading.Thread):
         self.plugins, self.accounts, self.lock = plugins, accounts, threading.Lock()
         self.data = {"system": None, "claude": [{"label": a["label"]} for a in accounts], "codex": None, "tokens": None, "err": None, "alerts": None}      # alerts: None until the first poll
         self.last_alerts, self.plugin_err = {}, {}
+        self.last_activity = {}
         self.saved = self.load_saved()
 
     def load_saved(self):
@@ -219,7 +213,25 @@ class Poller(threading.Thread):
                 self.poll_codex(codex)
             time.sleep(5)
 
+    def poll_activity(self):
+        now = time.monotonic()
+        readers = [sources.claude_code]
+        if self.openclaw:
+            readers.extend((sources.openclaw_activity, sources.subagent_activity))
+        for read in readers:
+            state = read()
+            if state is not None:
+                self.last_activity[read] = (now, state)
+        # Briefly bridge a sharing violation or a locked DB, independently for each source.
+        self.put(activity=merge(*(s for at, s in self.last_activity.values() if now - at < 5)))
+
+    def activity_loop(self):
+        while True:
+            self.poll_activity()
+            time.sleep(1)
+
     def run(self):
+        threading.Thread(target=self.activity_loop, daemon=True).start()
         threading.Thread(target=self.usage_loop, daemon=True).start()
         next_tokens = 0
         while True:
@@ -414,11 +426,14 @@ class Familiar:
         self.prev["alert"] = key
         alarming = any(a.get("alarm") for a in al)
 
-        self.sessions = sources.claude_code(TOOL_KINDS) or self.sessions      # unreadable just now: keep the last state
+        previous_stop = self.sessions["stopped"]
+        self.sessions = d.get("activity") or self.sessions
         kind, cc = self.sessions["kind"], self.cc
         if kind:
             if not cc["working"]:
-                cc.update(working=True, since=now, next_say=0)
+                if cc.pop("done", None) == self.bubble:
+                    self.bubble_until = 0
+                cc.update(working=True, since=now, next_say=0, done_until=0)
             if kind != cc["kind"] or now > cc["next_say"]:
                 if now > self.bubble_until or self.bubble.endswith("…"):
                     n = self.sessions["waiting"]
@@ -428,16 +443,17 @@ class Familiar:
                 cc["kind"] = kind
         elif cc["working"]:
             cc["working"] = False
-            if now - cc["since"] > 20 and now - self.sessions["stopped"] < 10:      # a real finish, not Esc, an error or a timeout
-                self.react_until = now + 3
-                self.say(random.choice(self.p.done), 6)
+            stopped = self.sessions["stopped"]
+            if now - cc["since"] > 20 and stopped > previous_stop and 0 <= now - stopped < 10:
+                cc.update(done=random.choice(self.p.done), done_until=now + 3)
+                self.say(cc["done"], 6)
 
         hot = temp >= HOT_C or (self.prev["hot"] and temp > COOL_C)
         if hot and not self.prev["hot"]:
             self.say("GPU at %d°C." % temp, 8)
         self.prev["hot"] = hot
 
-        if now < self.react_until:
+        if now < self.react_until or (not kind and now < cc.get("done_until", 0)):
             mood = "happy"
         elif alarming or hot:
             mood = "alert"
@@ -445,6 +461,8 @@ class Familiar:
             mood = "wait"
         elif kind:
             mood = "work" if kind in WORK_KINDS else "think"
+        elif self.sessions.get("flash"):
+            mood = "work"
         elif five >= SAD_PCT:
             mood = "sad"
         elif util >= GPU_BUSY:
