@@ -60,6 +60,14 @@ def level(v, warm, hot):
     return COOL if v < warm else (WARM if v < hot else HOT)
 
 
+def usage_color(pct, stale=False, reset=False):
+    """Same thresholds for every row. An old reading keeps its color, a bit darker; it only goes grey once its window has reset."""
+    if stale and reset:
+        return DIM
+    col = level(pct, 70, 90)
+    return tuple(round(c * 0.8) for c in col[:3]) + (255,) if stale else col
+
+
 def until(iso):
     try:
         s = (datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
@@ -171,8 +179,8 @@ def usage(dr, lx, y, w, label_w, claude, codex, tokens, err, antigravity=None, a
             dr.text((x, y + 1), name, font=F_HEAD, fill=DIM)
             x += dr.textlength(name + " ", font=F_HEAD)
             s = "%d%%" % pct
-            dr.text((x, y), s, font=F_CELL, fill=DIM if stale else level(pct, 70, 90))
             t = until(wd.get("resets") or "")
+            dr.text((x, y), s, font=F_CELL, fill=usage_color(pct, stale, t == "now"))
             if t:
                 dr.text((x + dr.textlength(s + " ", font=F_CELL), y + 1), "· " + t, font=F_HEAD, fill=DIM)
 

@@ -32,6 +32,24 @@ def test_components_are_rows_and_readings_are_columns():
         ["LOAD %", "TEMP " + chr(176) + "C", "POWER W"], ["CPU", "30", "63", "73"], ["GPU", "-", "-", "-"], ["RAM", "70", "9.0G free", "of 31G"]]
 
 
+def test_stale_usage_keeps_its_color():
+    from unittest.mock import Mock
+    def colors(stale, resets=None):
+        dr = Mock()
+        dr.textlength = lambda s, font: len(s) * 6
+        win = lambda pct, name: {"pct": pct, "resets": resets, "name": name}
+        rows = {"five": win(100, "5h"), "week": win(75, "wk"), "stale": stale}
+        codex = {"primary": win(100, "5h"), "secondary": win(16, "7d"), "stale": stale}
+        render.usage(dr, 10, 5, 322, 100, rows, codex, None, None, rows)
+        return [c.kwargs["fill"] for c in dr.text.call_args_list if c.args[1].endswith("%")]
+    hot, warm, cool = render.HOT, render.WARM, render.COOL
+    assert colors(False) == [hot, warm, hot, cool, hot, warm]
+    old = colors(True)
+    assert old == [render.usage_color(p, True) for p in (100, 75, 100, 16, 100, 75)]
+    assert len(set(old)) == 3 and not set(old) & {render.DIM, hot, warm, cool}
+    assert set(colors(True, "2020-01-01T00:00:00Z")) == {render.DIM}      # that window is over, so the number means nothing
+
+
 def test_afterburner_parse():
     hdr = struct.pack("<IIIII", 0x4D41484D, 0x20000, 32, 3, 1324) + b"\0" * 12
     def entry(name, val, units):
