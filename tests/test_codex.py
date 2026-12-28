@@ -141,9 +141,11 @@ def test_combined_tokens(tmp_path, monkeypatch):
     assert count() == 7
     rollout(tmp_path / ".codex", 8, "resumed").write_text(event(90, 9))
     assert count() == 16 and count(codex=False) == 7
+    rollout(tmp_path / ".codex-coding-agent", 0, "worker").write_text(event(120, 12, 5))
+    assert count() == 28 and count(codex=False) == 7
     with monkeypatch.context() as m:
         m.setattr(sources, "_claude_tokens", Mock(side_effect=OSError))
-        assert count() == 9
+        assert count() == 21
     monkeypatch.setattr(sources, "_codex_tokens", Mock(side_effect=OSError))
     assert count() == 7
 

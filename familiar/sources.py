@@ -451,37 +451,39 @@ _codex_tok = {"key": None, "pos": {}, "seen": {}}
 
 
 def _codex_tokens():
-    home = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
-    root = os.path.join(home, "sessions")
-    if _codex_tok["key"] != root:
-        _codex_tok.update(key=root, pos={}, seen={})
+    env_home = os.environ.get("CODEX_HOME")
+    homes = [env_home] if env_home else [os.path.join(HOME, ".codex"), os.path.join(HOME, ".codex-coding-agent")]
+    roots = tuple(os.path.join(h, "sessions") for h in homes)
+    if _codex_tok["key"] != roots:
+        _codex_tok.update(key=roots, pos={}, seen={})
     pos, seen = _codex_tok["pos"], _codex_tok["seen"]
     start = time.time() - DAY
     today = datetime.date.today()
-    recent = {os.path.join(root, day.strftime("%Y"), day.strftime("%m"), day.strftime("%d"))
-              for day in (today - datetime.timedelta(days=n) for n in range(3))}
-    for fn in glob.iglob(os.path.join(glob.escape(root), "*", "*", "*", "rollout-*.jsonl")):
-        try:
-            st = os.stat(fn)
-            # Windows can leave the mtime unchanged until Codex closes the file.
-            if st.st_mtime < start and os.path.dirname(fn) not in recent:
+    for root in roots:
+        recent = {os.path.join(root, day.strftime("%Y"), day.strftime("%m"), day.strftime("%d"))
+                  for day in (today - datetime.timedelta(days=n) for n in range(3))}
+        for fn in glob.iglob(os.path.join(glob.escape(root), "*", "*", "*", "rollout-*.jsonl")):
+            try:
+                st = os.stat(fn)
+                # Windows can leave the mtime unchanged until Codex closes the file.
+                if st.st_mtime < start and os.path.dirname(fn) not in recent:
+                    continue
+                at, prev = pos.get(fn, (0, None))
+                if st.st_size == at:
+                    continue
+                if st.st_size < at:
+                    at, prev = 0, None
+                with open(fn, "rb") as f:
+                    f.seek(at)
+                    for line in f:
+                        if not line.endswith(b"\n"):
+                            break
+                        if b'"token_count"' in line:
+                            prev = _count_codex(line, start, prev, seen)
+                        at += len(line)
+                pos[fn] = at, prev
+            except OSError:
                 continue
-            at, prev = pos.get(fn, (0, None))
-            if st.st_size == at:
-                continue
-            if st.st_size < at:
-                at, prev = 0, None
-            with open(fn, "rb") as f:
-                f.seek(at)
-                for line in f:
-                    if not line.endswith(b"\n"):
-                        break
-                    if b'"token_count"' in line:
-                        prev = _count_codex(line, start, prev, seen)
-                    at += len(line)
-            pos[fn] = at, prev
-        except OSError:
-            continue
     return _total(seen, start)
 
 
@@ -574,7 +576,10 @@ def _count_openclaw(text, start, seen):
         m = json.loads(text)["message"]
         if m["timestamp"] >= start and (m.get("api") != "cli" or m.get("provider") == "antigravity-cli"):
             k = m.get("responseId") or (m["timestamp"], m.get("model"))      # copied transcripts repeat a response
-            _keep(seen, k, m["timestamp"], int(m["usage"].get("totalTokens") or 0))
+            u = m["usage"]
+            tot = int(u.get("totalTokens") or 0)
+            parts = sum(int(u.get(f) or 0) for f in ("input", "output", "cacheRead", "cacheWrite"))
+            _keep(seen, k, m["timestamp"], max(tot, parts))
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
 

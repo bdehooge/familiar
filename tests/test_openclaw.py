@@ -28,7 +28,13 @@ def test_openclaw_tokens(tmp_path, monkeypatch):
     assert count() == 30
     add("e", 5)
     assert count() == 35 and count(openclaw=False) == 0
+    # antigravity-cli omits cacheRead from totalTokens: count max(totalTokens, parts)
+    agy_m = {"role": "assistant", "api": "cli", "provider": "antigravity-cli", "timestamp": BASE + 2000,
+             "responseId": "agy1", "usage": {"input": 100, "output": 20, "cacheRead": 500, "totalTokens": 120}}
+    db.execute("INSERT INTO transcript_events VALUES (?, 'assistant', ?)", (BASE + 2000, json.dumps({"message": agy_m})))
+    db.commit()
+    assert count() == 655
     db.execute("DROP TABLE transcript_events")
     db.commit()
-    assert count() == 35            # unreadable: keep what was counted
+    assert count() == 655            # unreadable: keep what was counted
     db.close()
