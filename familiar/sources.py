@@ -5,7 +5,7 @@
 - tokens_today():  Claude Code, Codex and OpenClaw tokens in the last 24 hours, summed from local transcripts
 - claude_code(), openclaw_activity(): current activity from hook files and local session metadata
 """
-import datetime, glob, json, os, pathlib, shutil, sqlite3, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
+import datetime, glob, json, math, os, pathlib, shutil, sqlite3, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
 from contextlib import closing
 from itertools import islice
 
@@ -259,8 +259,13 @@ def _claude_login(folder):
     return o
 
 
-def _expired(o):
-    return bool(o.get("expiresAt")) and o["expiresAt"] / 1000 < time.time() + 60
+def _expired(o, now=None):
+    exp = o.get("expiresAt")
+    if not exp:
+        return False
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp):
+        return True
+    return exp / 1000 < (time.time() if now is None else now) + 60
 
 
 # Settings that would send Claude Code to a paid API or another provider instead of the subscription
@@ -311,6 +316,161 @@ def claude_usage(folder=CLAUDE_DIR, renew=False):
         raise err from None
     pick = lambda w: w and {"pct": float(w.get("utilization") or 0), "resets": w.get("resets_at")}
     return {"five": pick(u.get("five_hour")), "week": pick(u.get("seven_day"))}
+
+
+CLAUDE_LIMITS_MAX_AGE = 600
+
+
+def _iso_ts(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid timestamp")
+    s = value.strip()
+    if not s:
+        raise ValueError("empty timestamp")
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    dt = datetime.datetime.fromisoformat(s)
+    if not dt.tzinfo:
+        raise ValueError("no time zone")
+    ts = dt.timestamp()
+    if not math.isfinite(ts):
+        raise ValueError("non-finite timestamp")
+    return ts
+
+
+def _norm_path(path, require_abs=False):
+    if not isinstance(path, str):
+        return None
+    text = path.strip()
+    if not text or "\x00" in text:
+        return None
+    try:
+        expanded = os.path.expanduser(text)
+        if require_abs and not os.path.isabs(expanded):
+            return None
+        return os.path.normcase(os.path.realpath(expanded))
+    except (OSError, ValueError):
+        return None
+
+
+def _norm_email(value):
+    if not isinstance(value, str):
+        return None
+    email = value.strip().lower()
+    if not email or len(email) > 320 or any(c.isspace() for c in email):
+        return None
+    local, sep, domain = email.partition("@")
+    if not sep or not local or not domain or "@" in domain or "." not in domain:
+        return None
+    if domain.startswith(".") or domain.endswith(".") or ".." in domain:
+        return None
+    return email
+
+
+def _claude_identity(folder):
+    """Known email identity for a Claude Code config folder from its local metadata file, or None."""
+    norm = _norm_path(folder)
+    if not norm:
+        return None
+    base = os.path.expanduser(folder.strip())
+    paths = ([os.path.join(HOME, ".claude.json"), os.path.join(base, ".claude.json")]
+             if norm == _norm_path(CLAUDE_DIR) else [os.path.join(base, ".claude.json")])
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        acct = data.get("oauthAccount")
+        return _norm_email(acct.get("emailAddress")) if isinstance(acct, dict) else None
+    return None
+
+
+def _limits_window(w, now):
+    if w is None:
+        return None
+    if not isinstance(w, dict):
+        raise ValueError("invalid window")
+    pct = w.get("pct")
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct) or not 0 <= pct <= 100:
+        raise ValueError("invalid pct")
+    resets = w.get("resets")
+    if resets is not None:
+        if _iso_ts(resets) <= now:
+            raise ValueError("expired window")
+        resets = resets.strip()
+        if resets.endswith("z"):
+            resets = resets[:-1] + "Z"
+    return {"pct": float(pct), "resets": resets}
+
+
+def claude_limits_usage(folder=CLAUDE_DIR, max_age=CLAUDE_LIMITS_MAX_AGE, now=None):
+    """Fresh Claude plan reading from OpenClaw's local limits state.json, or None unless safely matched and valid.
+    Requires exact normalized account folder match, verified identity match, active local login, and fresh real timestamp."""
+    now = time.time() if now is None else float(now)
+    target = _norm_path(folder)
+    if not target or max_age <= 0:
+        return None
+    state_path = os.path.join(_openclaw_root(), "workspace", "dashboards", "limits", "state.json")
+    try:
+        with open(state_path, encoding="utf-8-sig") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    srcs = state.get("sources")
+    src = srcs.get("claude") if isinstance(srcs, dict) else None
+    if not isinstance(src, dict) or src.get("error") not in (None, ""):
+        return None
+    data = src.get("data")
+    accounts = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(accounts, list):
+        return None
+
+    matched = [a for a in accounts if isinstance(a, dict) and _norm_path(a.get("dir"), require_abs=True) == target]
+    if len(matched) != 1:
+        return None
+    acc = matched[0]
+    if acc.get("error") not in (None, ""):
+        return None
+
+    who = acc.get("who")
+    who_email = _norm_email(who.get("email")) if isinstance(who, dict) else None
+    if not who_email:
+        return None
+    if "email" in acc and _norm_email(acc.get("email")) != who_email:
+        return None
+
+    try:
+        reading_at = _iso_ts(acc.get("at"))
+        if reading_at > now + 1 or now - reading_at >= max_age:
+            return None
+        if acc.get("errorAt") is not None and _iso_ts(acc.get("errorAt")) >= reading_at:
+            return None
+        usage = acc.get("usage")
+        if not isinstance(usage, dict):
+            return None
+        five = _limits_window(usage.get("session"), now)
+        week = _limits_window(usage.get("weekly"), now)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not five and not week:
+        return None
+
+    base = os.path.expanduser(folder.strip())
+    try:
+        if _expired(_claude_login(base), now=now):
+            return None
+    except (LoginError, TypeError, ValueError):
+        return None
+    if _claude_identity(base) != who_email:
+        return None
+    return {"five": five, "week": week, "at": reading_at}
 
 
 def codex_usage():

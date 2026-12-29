@@ -22,7 +22,7 @@ CH_STATS, CH_BARE = 470, 360
 GPU_BUSY, HOT_C, COOL_C, SAD_PCT = 60, 83, 78, 95
 SIZES, SIZE_MIN, SIZE_MAX, SIZE_ID = (75, 100, 125, 150, 175, 200, 250), 0.5, 3.0, 20      # SIZE_ID: menu ids
 PERSONA_ID, MAX_PERSONAS = 100, 40
-USAGE_SEC, BACKOFF_SEC, RENEW_SEC = 300, 1200, 1800      # the usage endpoint rate-limits hard, so poll gently
+USAGE_SEC, BACKOFF_SEC, RENEW_SEC, LOCAL_SEC = 300, 1200, 1800, 30      # the usage endpoint rate-limits hard, so poll gently
 
 
 def clamp_size(v):
@@ -121,50 +121,109 @@ class Poller(threading.Thread):
         with self.lock:
             self.data = dict(self.data, **kw)
 
-    def poll_account(self, i, state):
-        """Refresh one account's row. On failure keep the last numbers, marked stale, or say why there are none."""
-        a, now, row = self.accounts[i], time.time(), dict(self.data["claude"][i])
-        if now < state.get("next", 0):
-            return
-        if not state:      # first time since the start: a recent saved reading is good enough
-            state["next"] = (self.saved.get(a["dir"]) or {}).get("at", 0) + USAGE_SEC
-            if now < state["next"] <= now + USAGE_SEC:
-                return
-        state["next"] = now + USAGE_SEC
-        renew = a["renew"] and now >= state.get("renew", 0)
-        if renew and self.needs_login(a):
-            state["renew"] = now + RENEW_SEC      # set first, so a renewal that hangs isn't tried again right away
-        try:
-            row = dict(sources.claude_usage(a["dir"], renew), label=a["label"])
-            state["error"], state["limited"] = None, 0
-            self.saved[a["dir"]] = {"at": now, "five": row.get("five"), "week": row.get("week")}
-            try:
-                files.write_json(USAGE, self.saved)
-            except OSError:
-                pass
-        except Exception as e:
-            if isinstance(e, sources.LoginError):
-                note = str(e)
-                if not e.rejected:
-                    state["next"] = now + 30      # local file check only: notice a new sign-in quickly
-            else:
-                note = "usage unavailable"
-                if isinstance(e, urllib.error.HTTPError) and e.code == 429:
-                    state["limited"] = state.get("limited", 0) + 1      # keep getting refused: wait 20, 40, then 60 min
-                    state["next"] = now + BACKOFF_SEC * min(state["limited"], 3)
-            row.update(note=note, stale=True)
-            if state.get("error") != str(e):      # log each new problem once
-                state["error"] = str(e)
-                log("claude usage %s: %s" % (a["label"], str(e)[:200]))
+    def _saved_at(self, folder, now):
+        s = self.saved.get(folder)
+        at = s.get("at") if isinstance(s, dict) else None
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and 0 < at <= now + 5:
+            return float(at)
+        return 0.0
+
+    def _set_claude_row(self, i, row):
         with self.lock:
             rows = list(self.data["claude"])
             rows[i] = row
             self.data = dict(self.data, claude=rows)
 
-    @staticmethod
-    def needs_login(a):
+    def _local_claude(self, a, state, now):
+        if not self.openclaw:
+            return None
+        local = sources.claude_limits_usage(a["dir"], max_age=2 * USAGE_SEC, now=now)
+        if not local:
+            return None
+        known_at = max(state.get("at", 0.0), self._saved_at(a["dir"], now))
+        return local if local["at"] > known_at else None
+
+    def _apply_claude(self, i, a, state, reading, at, now, from_local):
+        row = {"label": a["label"], "five": reading.get("five"), "week": reading.get("week"), "stale": False}
+        state["at"], state["error"], state["http_err"] = at, None, False
+        if from_local:
+            next_due = min(now + USAGE_SEC, at + 2 * USAGE_SEC)
+            state["next"] = max(state.get("next", 0), next_due)
+        else:
+            state["limited"], state["backoff_until"] = 0, 0
+            state["next"] = now + USAGE_SEC
+        self.saved[a["dir"]] = {"at": at, "five": row["five"], "week": row["week"]}
         try:
-            return sources._expired(sources._claude_login(a["dir"]))
+            files.write_json(USAGE, self.saved)
+        except OSError:
+            pass
+        self._set_claude_row(i, row)
+
+    def poll_account(self, i, state):
+        """Refresh one account's row. Prefer fresh local Limits data; on failure keep last numbers, marked stale."""
+        a, now, row = self.accounts[i], time.time(), dict(self.data["claude"][i])
+        if not state:      # first time since the start: a recent saved reading is good enough
+            saved_at = self._saved_at(a["dir"], now)
+            state["at"] = saved_at
+            state["next"] = saved_at + USAGE_SEC if saved_at else 0
+            if now < state["next"] <= now + USAGE_SEC:
+                state["local_next"] = now + LOCAL_SEC
+                local = self._local_claude(a, state, now)
+                if local:
+                    self._apply_claude(i, a, state, local, local["at"], now, from_local=True)
+                return
+        if now < state.get("next", 0):
+            # During HTTP backoff or transient errors, pick up fresh local Limits data without spamming disk or HTTP.
+            if not self.openclaw or not (now < state.get("backoff_until", 0) or state.get("http_err")):
+                return
+            if now < state.get("local_next", 0):
+                return
+            state["local_next"] = now + LOCAL_SEC
+            local = self._local_claude(a, state, now)
+            if local:
+                self._apply_claude(i, a, state, local, local["at"], now, from_local=True)
+            elif (row.get("five") or row.get("week")) and not row.get("stale") and state.get("at") and now - state["at"] > 2 * USAGE_SEC:
+                row["stale"] = True
+                self._set_claude_row(i, row)
+            return
+
+        state["local_next"] = now + LOCAL_SEC
+        local = self._local_claude(a, state, now)
+        if local:
+            self._apply_claude(i, a, state, local, local["at"], now, from_local=True)
+            return
+
+        state["next"] = now + USAGE_SEC
+        renew = a["renew"] and now >= state.get("renew", 0)
+        if renew and self.needs_login(a, now):
+            state["renew"] = now + RENEW_SEC      # set first, so a renewal that hangs isn't tried again right away
+        try:
+            got = sources.claude_usage(a["dir"], renew)
+            self._apply_claude(i, a, state, got, now, now, from_local=False)
+            return
+        except Exception as e:
+            if isinstance(e, sources.LoginError):
+                note = str(e)
+                state["http_err"] = False
+                if not e.rejected:
+                    state["next"] = now + 30      # local file check only: notice a new sign-in quickly
+            else:
+                note = "usage unavailable"
+                state["http_err"] = True
+                if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                    state["limited"] = state.get("limited", 0) + 1      # keep getting refused: wait 20, 40, then 60 min
+                    backoff = now + BACKOFF_SEC * min(state["limited"], 3)
+                    state["next"] = state["backoff_until"] = backoff
+            row.update(note=note, stale=True)
+            if state.get("error") != str(e):      # log each new problem once
+                state["error"] = str(e)
+                log("claude usage %s: %s" % (a["label"], str(e)[:200]))
+        self._set_claude_row(i, row)
+
+    @staticmethod
+    def needs_login(a, now=None):
+        try:
+            return sources._expired(sources._claude_login(a["dir"]), now=now)
         except sources.LoginError:
             return False
 
