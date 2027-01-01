@@ -109,6 +109,8 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 }
 ```
 
+**Sessions:** right-click > Sessions lists every live Claude Code, Codex, OpenClaw and Antigravity session, those waiting on you first, with what each is doing and how long it has been quiet.
+
 **Size:** right-click > Size, or hold Ctrl and scroll the mouse wheel over your pet (50% to 300%). Windows' display scale is applied on top.
 
 **Codex:** set `"codex": false` to skip Codex hook installation and stop Familiar reading your Codex login, usage and session logs. To clear existing Codex hooks, run the installer with `--remove`, then run it again with Codex disabled to restore Claude Code hooks.
@@ -137,7 +139,6 @@ Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus
 
 **Next: features**
 - Tray icon (show, hide, reset position, quit), start with Windows
-- Session list with a waiting count
 - Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
 - Optional sound or notification when Claude is waiting or done, and usage warnings
 

@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from . import files, hook, render, sources
-from .activity import ACTIONS, TOOL_KINDS, WORK_KINDS, merge
+from .activity import ACTIONS, WORK_KINDS, merge, session_lines
 from .persona import MOODS, Persona, default_persona, find_personas
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
@@ -668,6 +668,15 @@ class Familiar:
         self.blit_failed = not ok
         return ok
 
+    def session_menu(self):
+        """("Sessions: 3 live, 1 waiting", [one line per session]) for the right-click menu."""
+        live = (self.sessions or {}).get("sessions") or []
+        if not live:
+            return "No live sessions", []
+        waiting = sum(s["waiting"] for s in live)
+        title = "Sessions: %d live" % len(live) + (", %d waiting on you" % waiting if waiting else "")
+        return title, session_lines(live, lambda who: sources.agent(who, self.agents)[1], time.time())
+
     def menu(self):
         m = user32.CreatePopupMenu()
         user32.AppendMenuW(m, 0x8 if self.show_stats else 0, 1, "Show status footer")
@@ -684,6 +693,14 @@ class Familiar:
                 user32.AppendMenuW(sub, 0x8 if os.path.normcase(os.path.realpath(folder)) == here else 0, PERSONA_ID + i, name.replace("&", "&&"))
             user32.AppendMenuW(m, 0x10, sub, "Personas")
         user32.AppendMenuW(m, 0, 2, "Hide for 1 hour")
+        title, lines = self.session_menu()
+        if lines:
+            sub = user32.CreatePopupMenu()
+            for line in lines:
+                user32.AppendMenuW(sub, 0x1, 0, line.replace("&", "&&"))      # grayed: a list to read, not to click
+            user32.AppendMenuW(m, 0x10, sub, title)
+        else:
+            user32.AppendMenuW(m, 0x1, 0, title)
         if self.poller.data.get("alerts"):
             user32.AppendMenuW(m, 0x800, 0, None)
             user32.AppendMenuW(m, 0, 4, "Explain the alert")

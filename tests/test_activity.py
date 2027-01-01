@@ -247,3 +247,14 @@ def test_late_claude_hook_keeps_hint_without_waking():
     stopped = hook.step({}, "Stop", {}, 1000)
     late = hook.step(stopped, "PostToolUse", {"tool_name": "Edit"}, 950)
     assert late["last_tool"] == "Edit" and late["state"] == "idle"
+
+
+def test_session_list_puts_waiting_first_and_flattens_merges():
+    hooks = activity.merge({"kind": "edit", "at": 90, "who": "a"}, {"kind": "read", "at": 95, "waiting": True, "who": "b"})
+    claw = activity.merge({"kind": "shell", "at": 99, "who": "c"})
+    both = activity.merge(hooks, claw, {"stopped": 50})
+    assert [(s["who"], s["kind"], s["waiting"]) for s in both["sessions"]] == [("b", "wait", True), ("c", "shell", False), ("a", "edit", False)]
+    assert activity.merge()["sessions"] == [] and len(activity.merge(*({"kind": "think", "at": i} for i in range(30)))["sessions"]) == 10
+    names = {"a": "Claude (School)", "b": "Codex"}.get
+    assert activity.session_lines(both["sessions"], names, 99 + 150) == [
+        "Codex: waiting on you", "An agent: running a command, quiet for 2 min", "Claude (School): editing, quiet for 2 min"]

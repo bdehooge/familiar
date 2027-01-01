@@ -45,6 +45,33 @@ def model_identity(ref):
     return identity(provider, model.partition("@")[2]) if slash else ""
 
 
+MAX_SESSIONS = 10
+
+
+def sessions_of(live):
+    """Every live session, flattening states that merge() already combined: waiting first, then the newest."""
+    out = []
+    for s in live:
+        if isinstance(s.get("sessions"), list):
+            out.extend(s["sessions"])
+        else:
+            out.append({"who": s.get("who"), "kind": "wait" if s.get("waiting") else s["kind"], "at": s["at"],
+                        "waiting": bool(s.get("waiting"))})
+    return sorted(out, key=lambda s: (not s["waiting"], -s["at"]))[:MAX_SESSIONS]
+
+
+def session_lines(sessions, name, now):
+    """Menu lines for the session list. name(who) gives the agent's display name or None."""
+    lines = []
+    for s in sessions:
+        line = "%s: %s" % (name(s.get("who")) or "An agent", ACTIONS.get(s["kind"], "working"))
+        quiet = int((now - s["at"]) // 60)
+        if quiet >= 1 and not s["waiting"]:
+            line += ", quiet for %d min" % quiet
+        lines.append(line)
+    return lines
+
+
 def merge(*states):
     """Waiting wins, otherwise show the most recent live session. Times here are seconds."""
     waiting = sum(s.get("waiting", 0) for s in states)
@@ -53,7 +80,7 @@ def merge(*states):
     speaker = max((s for s in live if s.get("waiting")), default=latest, key=lambda s: s["at"])
     return {"kind": "wait" if waiting else latest.get("kind"), "at": latest.get("at", 0), "waiting": waiting,
             "who": speaker.get("who"), "active": sorted({w for s in live for w in s.get("active") or [s.get("who")] if w}),
-            "flash": any(s.get("flash") for s in states),
+            "flash": any(s.get("flash") for s in states), "sessions": sessions_of(live),
             "stopped": max((s.get("stopped", 0) for s in states), default=0)}
 
 

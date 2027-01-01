@@ -570,3 +570,13 @@ def test_finished_moods_are_skipped(tmp_path):
     assert generate.finished("idle", [None, str(s)], str(tmp_path))
     os.utime(f, (500, 500))
     assert not generate.finished("idle", [None, str(s)], str(tmp_path))
+
+
+@windows
+def test_session_menu_counts_live_and_waiting(monkeypatch):
+    p = Pet(monkeypatch)
+    p.me.agents = app.sources.known_agents({}, [])
+    assert p.me.session_menu() == ("No live sessions", [])
+    p.me.sessions = app.merge({"kind": "edit", "at": p.now, "who": "codex"}, {"kind": "read", "at": p.now, "waiting": 1, "who": "codex"})
+    title, lines = p.me.session_menu()
+    assert title == "Sessions: 2 live, 1 waiting on you" and lines == ["Codex: waiting on you", "Codex: editing"]
