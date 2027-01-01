@@ -109,6 +109,8 @@ Tips: image models drift, so expect to rerun one or two moods. Some return a dif
 }
 ```
 
+**Tray icon:** Familiar also sits in the notification area. Click it to hide or show the pet (handy after "Hide for 1 hour"), or right-click it for Reset position and Quit.
+
 **Sessions:** right-click > Sessions lists every live Claude Code, Codex, OpenClaw and Antigravity session, those waiting on you first, with what each is doing and how long it has been quiet.
 
 **Size:** right-click > Size, or hold Ctrl and scroll the mouse wheel over your pet (50% to 300%). Windows' display scale is applied on top.
@@ -138,7 +140,7 @@ Nothing leaves your machine except those usage requests (Anthropic, and OpenAI i
 Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus 5.6, GPT-6.3 Astra, Gemini 4 Neon). The bugs it found are fixed.
 
 **Next: features**
-- Tray icon (show, hide, reset position, quit), start with Windows
+- Start with Windows
 - Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
 - Optional sound or notification when Claude is waiting or done, and usage warnings
 

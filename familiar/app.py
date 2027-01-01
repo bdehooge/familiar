@@ -7,7 +7,7 @@ import ctypes, ctypes.wintypes as W, datetime, json, math, os, random, sys, thre
 import numpy as np
 from PIL import Image
 
-from . import files, hook, render, sources
+from . import files, hook, render, sources, tray
 from .activity import ACTIONS, TOOL_KINDS, WORK_KINDS, merge, session_lines  # noqa: F401 (TOOL_KINDS: tests read app.TOOL_KINDS)
 from .persona import MOODS, Persona, default_persona, find_personas
 from . import win32 as w32
@@ -327,7 +327,7 @@ class Familiar:
         self.mood, self.mood_t0 = "idle", time.time()
         self.bubble, self.bubble_until = "", 0.0
         self.react_until = 0.0
-        self.hidden_until, self.shown, self.last_key = 0.0, False, None
+        self.hidden_until, self.shown, self.last_key, self.tray = 0.0, False, None, None
         self.prev = {"alert": "", "hot": False}
         self.blit_failed, self.last_error, self.cfg_warned = False, None, False
         self.sessions = {"kind": None, "waiting": 0, "stopped": 0.0}
@@ -367,6 +367,8 @@ class Familiar:
         self.p, self.sprites, self.scaled = persona, sprites, {}
         self.mood, self.mood_t0, self.last_key = "idle", time.time(), None
         self.say(persona.greeting, 6)
+        if getattr(self, "tray", None):
+            self.tray.update(self.tray_icon(), persona.name)
         self.save(persona=persona.folder.replace("\\", "/"))
         return True
 
@@ -668,6 +670,44 @@ class Familiar:
         self.blit_failed = not ok
         return ok
 
+    def tray_icon(self):
+        with Image.open(self.sprites["idle"][0]) as im:
+            return tray.make_icon(im)
+
+    def reset_position(self):
+        """Back to the bottom right corner of the main screen, and visible again."""
+        main = user32.MonitorFromPoint(W.POINT(0, 0), 1)
+        r = w32.monitor_info(main).rcWork
+        self.dpi, self.scaled, self.last_key, self.hidden_until = w32.dpi_scale(main), {}, None, 0.0
+        self.x, self.y = r.right - self.px()[0] - 20, r.bottom - self.px()[1]
+        self.save()
+        user32.SetWindowPos(self.hwnd, None, self.x, self.y, *self.px(), 0x0004 | 0x0010)
+
+    def tray_command(self, cmd):
+        if cmd == 1:
+            if self.hidden_until > time.time():
+                self.hidden_until = 0.0
+                self.say("I'm back.", 4)
+            else:
+                self.hidden_until = time.time() + 3600
+        elif cmd == 2:
+            self.reset_position()
+        elif cmd == 9:
+            user32.PostMessageW(self.hwnd, w32.WM_CLOSE, 0, 0)
+
+    def tray_menu(self):
+        m = user32.CreatePopupMenu()
+        user32.AppendMenuW(m, 0, 1, "Show" if self.hidden_until > time.time() else "Hide for 1 hour")
+        user32.AppendMenuW(m, 0, 2, "Reset position")
+        user32.AppendMenuW(m, 0x800, 0, None)
+        user32.AppendMenuW(m, 0, 9, "Quit " + self.p.name)
+        pt = W.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(self.hwnd)      # without this the menu doesn't close when you click elsewhere
+        cmd = user32.TrackPopupMenu(m, 0x0100 | 0x0002, pt.x, pt.y, 0, self.hwnd, None)
+        user32.DestroyMenu(m)
+        self.tray_command(cmd)
+
     def session_menu(self):
         """("Sessions: 3 live, 1 waiting", [one line per session]) for the right-click menu."""
         live = (self.sessions or {}).get("sessions") or []
@@ -794,11 +834,22 @@ class Familiar:
             if msg == w32.WM_RBUTTONUP:
                 self.menu()
                 return 0
+            if msg == tray.WM_TRAY:
+                if lp == w32.WM_LBUTTONUP:
+                    self.tray_command(1)
+                elif lp == w32.WM_RBUTTONUP:
+                    self.tray_menu()
+                return 0
+            if tray.TASKBAR_CREATED and msg == tray.TASKBAR_CREATED and getattr(self, "tray", None):
+                self.tray.add()
+                return 0
             if msg == w32.WM_CLOSE:
                 self.save()
                 user32.DestroyWindow(hwnd)
                 return 0
             if msg == w32.WM_DESTROY:
+                if getattr(self, "tray", None):
+                    self.tray.remove()
                 user32.PostQuitMessage(0)
                 return 0
         except Exception:
@@ -821,6 +872,12 @@ class Familiar:
         self.hwnd = user32.CreateWindowExW(w32.EX, "FamiliarWindow", self.p.name, w32.WS_POPUP, self.x, self.y, *self.px(), None, None, hinst, None)
         if not self.hwnd:
             raise RuntimeError("CreateWindowEx failed %d" % ctypes.get_last_error())
+        try:
+            self.tray = tray.Tray(self.hwnd, self.tray_icon(), self.p.name)
+            if not self.tray.add():
+                log("tray icon not added")
+        except Exception:
+            log("tray " + traceback.format_exc())
         time.sleep(0.3)
         self.say(self.p.greeting, 6)
         self.think()
