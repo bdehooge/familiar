@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from . import files, hook, render, sources
-from .activity import ACTIONS, WORK_KINDS, merge, session_lines
+from .activity import ACTIONS, TOOL_KINDS, WORK_KINDS, merge, session_lines  # noqa: F401 (TOOL_KINDS: tests read app.TOOL_KINDS)
 from .persona import MOODS, Persona, default_persona, find_personas
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
