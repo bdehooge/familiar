@@ -35,3 +35,23 @@ def test_tray_toggles_hiding_and_resets(monkeypatch):
     assert me.hidden_until == 0 and said == ["I'm back."]
     me.tray_command(2)
     assert reset == [1]
+
+
+def test_start_with_windows_round_trip(monkeypatch):
+    from familiar import startup
+    monkeypatch.setattr(startup, "RUN_KEY", r"Software\FamiliarTest\Run")
+    startup.set_enabled(False)
+    assert startup.enabled() is False
+    assert startup.set_enabled(True) is True and startup.command().endswith('" -m familiar')
+    assert startup.set_enabled(False) is False and startup.set_enabled(False) is False
+
+
+def test_tray_toggles_start_with_windows(monkeypatch):
+    me = app.Familiar.__new__(app.Familiar)
+    state, said = [False], []
+    monkeypatch.setattr(app.startup, "enabled", lambda: state[0])
+    monkeypatch.setattr(app.startup, "set_enabled", lambda on: state.__setitem__(0, on) or on)
+    me.say = lambda text, secs=7: said.append(text)
+    me.tray_command(3)
+    me.tray_command(3)
+    assert state == [False] and said == ["I'll start with Windows.", "I won't start with Windows."]

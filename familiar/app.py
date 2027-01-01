@@ -7,7 +7,7 @@ import ctypes, ctypes.wintypes as W, datetime, json, math, os, random, sys, thre
 import numpy as np
 from PIL import Image
 
-from . import files, hook, render, sources, tray
+from . import files, hook, render, sources, startup, tray
 from .activity import ACTIONS, TOOL_KINDS, WORK_KINDS, merge, session_lines  # noqa: F401 (TOOL_KINDS: tests read app.TOOL_KINDS)
 from .persona import MOODS, Persona, default_persona, find_personas
 from . import win32 as w32
@@ -692,6 +692,13 @@ class Familiar:
                 self.hidden_until = time.time() + 3600
         elif cmd == 2:
             self.reset_position()
+        elif cmd == 3:
+            try:
+                on = startup.set_enabled(not startup.enabled())
+                self.say("I'll start with Windows." if on else "I won't start with Windows.", 5)
+            except OSError as e:
+                log("startup: %s" % e)
+                self.say("I couldn't change that setting in Windows.", 6)
         elif cmd == 9:
             user32.PostMessageW(self.hwnd, w32.WM_CLOSE, 0, 0)
 
@@ -699,6 +706,7 @@ class Familiar:
         m = user32.CreatePopupMenu()
         user32.AppendMenuW(m, 0, 1, "Show" if self.hidden_until > time.time() else "Hide for 1 hour")
         user32.AppendMenuW(m, 0, 2, "Reset position")
+        user32.AppendMenuW(m, 0x8 if startup.enabled() else 0, 3, "Start with Windows")
         user32.AppendMenuW(m, 0x800, 0, None)
         user32.AppendMenuW(m, 0, 9, "Quit " + self.p.name)
         pt = W.POINT()
