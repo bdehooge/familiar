@@ -7,8 +7,8 @@ Config (~/.familiar/config.json):
       "default_alarm": false
   }}
 Lines are read as "[LEVEL] id: message"; other lines are ignored. A CRIT level always alarms.
+Levels are read in any case, and CRITICAL counts as CRIT.
 """
-import os
 
 
 class Plugin:
@@ -30,7 +30,8 @@ class Plugin:
                 continue
             level, rest = ln[1:].split("]", 1)
             cid, _, msg = rest.strip().partition(":")
-            cid, msg, level = cid.strip(), msg.strip(), level.strip()
+            cid, msg, level = cid.strip(), msg.strip(), level.strip().upper()
+            level = "CRIT" if level == "CRITICAL" else level
             m = self.meanings.get(cid) or next((v for k, v in self.meanings.items() if k.endswith("*") and cid.startswith(k[:-1])), None)
             text = (m or {}).get("text", "").replace("{msg}", msg) or "%s: %s" % (cid, msg)
             alarm = level == "CRIT" or (m or {}).get("alarm", self.default_alarm)

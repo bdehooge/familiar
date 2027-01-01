@@ -20,6 +20,8 @@ python -m familiar.install      # adds Claude Code and Codex hooks, backing up e
 pythonw -m familiar             # start it (uses the bundled Orion until you set your own persona)
 ```
 
+If the pet doesn't react to Claude Code, run `python -m familiar.doctor`. It checks Python, packages, your config, the persona and every hook Familiar installed, runs the hook once the way Claude Code would, and says what to fix. It changes nothing.
+
 The installer updates `settings.json` in your normal Claude Code folder and every account in Familiar's [config](#config-familiarconfigjson), so run it again after adding one. Claude Code needs a recent version for `onFailure` (2.1.295) and `Interrupt` (2.1.335).
 
 If your Codex folder exists (`$env:CODEX_HOME` or `~/.codex`), the installer also updates its `hooks.json`. **Open Codex, type `/hooks` and trust Familiar's hooks** after installing or changing them. Codex checks the event, list position and contents. Running the installer again leaves correct Codex hooks in place.
@@ -137,7 +139,6 @@ Ideas from a [review by three AI models](docs/REVIEW-2026-12-22.md) (Claude Opus
 - Tray icon (show, hide, reset position, quit), start with Windows
 - Session list with a waiting count
 - Opt-in `claude --settings familiar-hooks.json` mode for people who launch Claude Code from a wrapper, so settings.json is never touched
-- `python -m familiar.doctor` to check an install
 - Optional sound or notification when Claude is waiting or done, and usage warnings
 
 **Later**

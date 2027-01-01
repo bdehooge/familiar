@@ -9,7 +9,7 @@ from PIL import Image
 
 from . import files, hook, render, sources
 from .activity import ACTIONS, TOOL_KINDS, WORK_KINDS, merge
-from .persona import MOODS, Persona, find_personas
+from .persona import MOODS, Persona, default_persona, find_personas
 from . import win32 as w32
 from .win32 import user32, gdi32, kernel32
 
@@ -75,13 +75,6 @@ def fatal(msg):
     """Familiar has no console, so a problem that stops it from starting needs a message box."""
     log("fatal " + msg)
     user32.MessageBoxW(None, msg + "\n\nLog: " + LOGF, "Familiar can't start", 0x10)
-
-
-def default_persona():
-    """The bundled persona: inside the package when installed, next to it in a git checkout."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    found = [os.path.join(d, "personas", "orion9") for d in (here, os.path.dirname(here))]
-    return next((p for p in found if os.path.exists(os.path.join(p, "persona.json"))), found[-1])
 
 
 def load_sprites(persona):

@@ -18,7 +18,7 @@ def test_codex_install_and_trust(tmp_path, monkeypatch, capsys):
     files.write_json(str(p), {"hooks": {"Stop": [{"hooks": [old, other]}]}, "keep": 1})
     before = p.read_bytes()
     install.main()
-    assert "/hooks" in capsys.readouterr().out
+    assert "type /hooks" in capsys.readouterr().out
     assert next(home.glob("hooks.json.bak-*")).read_bytes() == before
     data = files.read_json(p)
     groups = data["hooks"]
@@ -39,7 +39,7 @@ def test_codex_install_and_trust(tmp_path, monkeypatch, capsys):
     sys.argv.append("--remove")
     install.main()
     assert files.read_json(p) == {"keep": 1, "hooks": {"Stop": [{"hooks": [other]}] * 2}}
-    assert "/hooks" not in capsys.readouterr().out
+    assert "type /hooks" not in capsys.readouterr().out      # a POSIX path can contain "/hooks.json"
 
 
 def test_codex_scope(tmp_path, monkeypatch):
