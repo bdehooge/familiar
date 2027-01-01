@@ -11,8 +11,12 @@ COOL, WARM, HOT, DIM, TEXT = (120, 220, 255, 255), (255, 196, 90, 255), (255, 11
 
 @functools.lru_cache(maxsize=None)
 def font(size, bold=False):
-    for name in (["seguisb.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"] if bold else ["segoeui.ttf", "DejaVuSans.ttf"]):
-        for base in ("C:/Windows/Fonts/", "/usr/share/fonts/truetype/dejavu/", "/Library/Fonts/", ""):
+    # Segoe UI first, then Arial-width fallbacks so labels fit off Windows too; DejaVu is wider and cuts names short.
+    names = (["seguisb.ttf", "segoeuib.ttf", "LiberationSans-Bold.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf"] if bold
+             else ["segoeui.ttf", "LiberationSans-Regular.ttf", "Arial.ttf", "DejaVuSans.ttf"])
+    for name in names:
+        for base in ("C:/Windows/Fonts/", "/usr/share/fonts/truetype/liberation/", "/usr/share/fonts/truetype/dejavu/",
+                     "/Library/Fonts/", "/System/Library/Fonts/Supplemental/", ""):
             try:
                 return ImageFont.truetype(base + name, size)
             except Exception:
