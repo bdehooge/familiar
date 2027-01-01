@@ -296,6 +296,13 @@ def alerts(tmp_path, data, **opts):
     return Plugin(dict(opts, path=str(tmp_path / "ALERT.txt"))).alerts()
 
 
+def test_alert_levels_in_any_case(tmp_path):
+    for line in (b"[crit] disk: full", b"[Critical] disk: full", b"[CRIT] disk: full"):
+        a = alerts(tmp_path, line)[0]
+        assert a["alarm"] is True and a["level"] == "CRIT"
+    assert alerts(tmp_path, b"[warn] disk: 80%")[0] == {"id": "disk", "text": "disk: 80%", "alarm": False, "level": "WARN"}
+
+
 def test_alert_file_reads_bom_and_braces(tmp_path):
     assert alerts(tmp_path, b"\xef\xbb\xbf[CRIT] disk: full")[0]["alarm"] is True
     assert alerts(tmp_path, b"[WARN] a{0}: b{x}")[0]["text"] == "a{0}: b{x}"
