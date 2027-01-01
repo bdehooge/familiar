@@ -32,4 +32,5 @@ jobs:
         run: |
           $env:USERPROFILE = "$env:RUNNER_TEMP\home"; New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude" | Out-Null
           python -m familiar.install
+          python -m familiar.doctor
           python -m familiar.install --remove

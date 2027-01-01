@@ -23,6 +23,13 @@ DEFAULT_PHRASES = {
 }
 
 
+def default_persona():
+    """The bundled persona: inside the package when installed, next to it in a git checkout."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    found = [os.path.join(d, "personas", "orion9") for d in (here, os.path.dirname(here))]
+    return next((p for p in found if os.path.exists(os.path.join(p, "persona.json"))), found[-1])
+
+
 def positive(v, default):
     """v as a usable positive number, else the default."""
     try:
